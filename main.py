@@ -58,8 +58,8 @@ if __name__ == "__main__":
     flagg = True
     debug_dict = {}
     for VID_NAME in vid_list:
-        # if VID_NAME not in ["01_0026"]:
-        #     continue
+        if VID_NAME not in ["01_0015"]:
+            continue
         logger, log_file = setup_logger(VID_NAME, VERSION)
         try:
             STATS = {
@@ -98,6 +98,8 @@ if __name__ == "__main__":
                 logger.info("mmg已完成，直接进入usr")
             else:
                 mmg_finished = False
+            mmg_finished = False
+
             if mmg and not mmg_finished:
                 for img_name in memory.keys():
                     prev_evidence = None

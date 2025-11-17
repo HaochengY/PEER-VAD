@@ -43,11 +43,12 @@ def compare_two_faces(VID_NAME, STATA, model, tokenizer, processor, img1_path, i
             cache = json.load(f)
     else:
         cache = {}
-
+    pic_path = save_json_path.replace("similarity_cache.json", "similarity")
+    pic_path = f"{pic_path}/{save_name}"
     if save_name in cache:
         similarity = cache[save_name]['similarity']
-        logger.info(f"[compare faces] 直接读取 {save_json_path} 得到相似度{similarity}")
-        logger.debug(f"[compare faces]{os.path.basename(img1_path)} vs {os.path.basename(img2_path)} → confidence={similarity:.3f}")
+        logger.info(f"[compare faces] 直接读取 {pic_path} 得到相似度{similarity}")
+        # logger.debug(f"[compare faces]{os.path.basename(img1_path)} vs {os.path.basename(img2_path)} → confidence={similarity:.3f}")
         
         return similarity
 
@@ -144,32 +145,33 @@ def check_bicycle(model, tokenizer, processor, img_path, VID_NAME, STATS):
     return confidence
 
 
-def check_skateboard(model, tokenizer, processor, img_path, VID_NAME, STATS, prev_evidence):
+def check_skateboard(model, tokenizer, processor, img_path, VID_NAME, STATS, prev_evidence, score=None):
     """
     对 crop 图片运行 VQA 检测是否为滑板人
     只要回答里包含 'yes' 或 'true'（大小写不敏感）就返回 True
     """
     logger = get_logger(VID_NAME)
-    qs_list = ['skateboarding', 'riding a motorcycle']
     qs_list = ['skateboarding']
-
-    for qs in qs_list:
-        question = f'''Is the person in this image {qs}?Check strictly for the physical presence of a skateboard on the ground.
-        A skateboard = a separate wooden (or plastic) board with **four wheels**.
-        Shoes, feet, shadows, pants, or unusual walking posture are NOT skateboards.
-        '''
-        result = yes_no_probability_and_answer(model, tokenizer, processor, img_path, question, STATS, lang="en")
-        confidence = float(result['Yes'])
-        similarity = -1
-        if prev_evidence:
-            similarity = compare_two_faces(VID_NAME, STATS, model, tokenizer, processor, img_path, prev_evidence)
-            if similarity < 0.6:
-                logger.info(f"[check_skateboard]如果不考虑相似度，他的得分是{confidence}")
-        # cache_path = img_path.replace("anomaly", "cache/person")
+    if prev_evidence:
+        similarity = compare_two_faces(VID_NAME, STATS, model, tokenizer, processor, img_path, prev_evidence)
+        if similarity < 0.6:
+            logger.info(f"[check_skateboard]低相似度")
+            return 0, 0
+    if score:
+        return score, score
+    else:
         logger.info(f"[check_skateboard] Confidence of finding {qs} is {confidence}(with similarity {similarity})")
-        if confidence > 0.7:
-            return confidence, confidence
-    return 0, confidence
+        for qs in qs_list:
+            question = f'''Is the person in this image {qs}?Check strictly for the physical presence of a skateboard on the ground.
+            A skateboard = a separate wooden (or plastic) board with **four wheels**.
+            Shoes, feet, shadows, pants, or unusual walking posture are NOT skateboards.
+            '''
+            result = yes_no_probability_and_answer(model, tokenizer, processor, img_path, question, STATS, lang="en")
+            confidence = float(result['Yes'])
+            similarity = -1
+
+            if confidence > 0.7:
+                return confidence, confidence
 
 
 def check_dino_result(model, tokenizer, processor, frame_evidence_dir, img_name, VID_NAME, STATS, check_type="skateboard", prev_evidence = None):
@@ -185,6 +187,7 @@ def check_dino_result(model, tokenizer, processor, frame_evidence_dir, img_name,
     scores = {}
     normal_scores = {}
     score_ = 0
+    cache_exist = False
     anomaly_cache_path = os.path.join(frame_evidence_dir, 'anomaly_cache.json')    
     if os.path.exists(anomaly_cache_path):
         with open(anomaly_cache_path, "r") as f:
@@ -196,29 +199,28 @@ def check_dino_result(model, tokenizer, processor, frame_evidence_dir, img_name,
         try:
             score = cache[evidence_path][check_type]
             logger.info(f"直接从{anomaly_cache_path}中读取到{evidence_path}的{check_type}异常分为{score}")
+            cache_exist = True
         except:
+            score = None
             logger.info(f"{anomaly_cache_path}中不存在{evidence_path}的{check_type}异常分")
 
-            # if check_type == "skateboard":
-            #     ts = 0.7
-            #     score, org_score = check_skateboard(model, processor, evidence_path, prev_evidence)
-            if check_type == "skateboard":
-                ts = 0.7
-                score, org_score = check_skateboard(model, tokenizer, processor, evidence_path, VID_NAME, STATS, prev_evidence)
-                
-            elif check_type == "bicycle":
-                ts = 0.7
-                score = check_bicycle(model, tokenizer, processor, evidence_path, VID_NAME, STATS)
-            elif check_type == "posture":
-                ts=0.6
-                score, org_score, flag = check_posture(model, tokenizer, processor, evidence_path, VID_NAME, STATS, prev_evidence)
-            elif check_type == "cart":
-                ts=0.6
-                score, flag = check_cart(model, tokenizer, processor, evidence_path, VID_NAME, STATS, prev_evidence)
-            else:
-                ts=0.7
-            cache.setdefault(evidence_path, {})
-
+        if check_type == "skateboard":
+            ts = 0.7
+            score, org_score = check_skateboard(model, tokenizer, processor, evidence_path, VID_NAME, STATS, prev_evidence, score)
+            
+        elif check_type == "bicycle":
+            ts = 0.7
+            score = check_bicycle(model, tokenizer, processor, evidence_path, VID_NAME, STATS)
+        elif check_type == "posture":
+            ts=0.6
+            score, org_score, flag = check_posture(model, tokenizer, processor, evidence_path, VID_NAME, STATS, prev_evidence)
+        elif check_type == "cart":
+            ts=0.6
+            score, flag = check_cart(model, tokenizer, processor, evidence_path, VID_NAME, STATS, prev_evidence)
+        else:
+            ts=0.7
+        cache.setdefault(evidence_path, {})
+        if not cache_exist:
             if check_type in ['skateboard',"skateboard_yhc", 'posture']:
                 cache[evidence_path][check_type] = org_score
             else:
@@ -232,7 +234,7 @@ def check_dino_result(model, tokenizer, processor, frame_evidence_dir, img_name,
                 )
             logger.info(f"{evidence_path}的{check_type}异常分为{score}储存到{anomaly_cache_path}")
 
-            
+        
         scores[evidence_path] = score
         normal_scores[evidence_path] = score_
         logger.info(f"[check_{check_type}] {evidence_path} → score={score:.4f}")
