@@ -5,6 +5,10 @@ import pandas as pd
 from sklearn.metrics import roc_auc_score, confusion_matrix, classification_report
 from datetime import datetime
 from logger import get_logger
+import glob
+import smtplib
+from email.mime.text import MIMEText
+
 
 
 def get_tol(length, l_bar=175):
@@ -168,3 +172,167 @@ def evaluate_video(VERSION, STATS, vid_name, duration, mode=None):
         logger.info(f"❌ Error in evaluating {vid_name}: {e}")
         return -1, -1
     
+def clean_result(vid_name):
+    logger = get_logger(vid_name)
+
+    folder = f"/data0/data/yhc/new_folder/selfmodify/GroundingDINOresult/crop/{vid_name}/result"
+    deleted = 0
+
+    # =============================
+    # 1) 删除所有 jpg（含子目录）
+    # =============================
+    for f in glob.glob(os.path.join(folder, "**/*.jpg"), recursive=True):
+        os.remove(f)
+        deleted += 1
+
+    # =============================
+    # 2) 删除空的文件夹（从最深层开始）
+    # =============================
+    removed_dirs = 0
+    for root, dirs, files in os.walk(folder, topdown=False):
+        # 跳过 result 根目录
+        if root == folder:
+            continue
+        if not dirs and not files:  # 空文件夹
+            os.rmdir(root)
+            removed_dirs += 1
+
+    logger.info(
+        f"[clean_result] 已删除 {deleted} 张 jpg，移除 {removed_dirs} 个空子文件夹 → {folder}"
+    )
+
+
+import matplotlib.pyplot as plt
+from PIL import Image
+
+def save_bbox_crop(img_path, bbox, label=None, save_path=None, expand_ratio=0.5):
+    """
+    根据 bbox 裁图并保存到 save_path。
+    对 'person' 类，可自动扩张裁剪框，使裁得更宽松。
+    expand_ratio 表示上下左右扩张比例（默认 50%）
+    """
+
+    if bbox is None:
+        print("❌ bbox 是 None，无法裁剪。")
+        return
+
+    if save_path is None:
+        raise ValueError("❌ 请提供 save_path！")
+
+    img = Image.open(img_path)
+    W, H = img.size
+
+    x1, y1, x2, y2 = map(int, bbox)
+
+    if label == "person":
+        # 扩张比例
+        w = x2 - x1
+        h = y2 - y1
+
+        dx = int(w * expand_ratio)
+        dy = int(h * expand_ratio)
+
+        # 扩张 bbox
+        x1 -= dx
+        x2 += dx
+        y1 -= dy
+        y2 += dy
+
+        # 边界检查
+        x1 = max(0, x1)
+        y1 = max(0, y1)
+        x2 = min(W - 1, x2)
+        y2 = min(H - 1, y2)
+
+    # 裁剪
+    crop = img.crop((x1, y1, x2, y2))
+
+    # 保存
+    crop.save(save_path)
+
+
+
+def is_frame_revised_by_prefix(cur_action, prev_path, new_memory):
+    """
+    判断 prev_path 是否已经被与 cur_action 前缀一致的事件修正过（按中心区间判断）。
+    """
+
+    # 当前动作的前缀，例如 skateboard_3 → skateboard
+    prefix = cur_action.split("_")[0]
+
+    # 从 prev_path 中提取帧号：例如 xxx_023.jpg → 23
+    try:
+        prev_frame_id = int(os.path.basename(prev_path)[-7:-4])
+    except:
+        return False  # 没法提取帧号就不认为修正过
+
+    # 遍历 new_memory 中所有与 prefix 一致的事件
+    for key, info in new_memory.items():
+        if not key.startswith(prefix):
+            continue
+
+        period = info.get("period", [])
+        if not period:
+            continue
+
+        # ===== 获取该事件的起止帧号 =====
+        frame_ids = []
+        for p in period:
+            try:
+                fid = int(os.path.basename(p)[-7:-4])
+                frame_ids.append(fid)
+            except:
+                continue
+
+        if not frame_ids:
+            continue
+
+        start_f = min(frame_ids)
+        end_f = max(frame_ids)
+
+        # ===== 判断当前帧是否落在事件区间内 =====
+        if start_f <= prev_frame_id <= end_f:
+            return True
+
+    return False
+
+def sort_key_event(item):
+    """
+    item: (key, value)
+    key 形如 running_3, skateboard_10
+    返回排序依据：(前缀, 数字)
+    """
+    key = item[0]
+    parts = key.split("_")
+
+    prefix = parts[0]
+    try:
+        idx = int(parts[1])
+    except:
+        idx = 999999  # 兜底
+
+    return (prefix, idx)
+
+
+
+
+
+def send_email(content="你好，这是一封来自Python的测试邮件。"):
+    sender = "2295139147@qq.com"
+    password = "aecmurmkybbcdjig"   # QQ邮箱生成的授权码
+    receiver = sender
+
+    msg = MIMEText(content, "plain", "utf-8")
+    msg["Subject"] = "脚本运行异常通知"
+    msg["From"] = sender
+    msg["To"] = receiver
+
+    try:
+        server = smtplib.SMTP_SSL("smtp.qq.com", 465)
+        server.login(sender, password)
+        server.sendmail(sender, [receiver], msg.as_string())
+        server.quit()
+        print("✅ 邮件发送成功！")
+    except Exception as e:
+        print(f"❌ 邮件发送失败：{e}")
+

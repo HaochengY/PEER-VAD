@@ -1,0 +1,704 @@
+import os
+import re
+import json
+import numpy as np
+from PIL import Image
+import torch
+import clip
+import matplotlib.pyplot as plt
+from logger import get_logger
+
+
+# ==============================================================
+# 1. 工具函数：解析帧编号
+# ==============================================================
+def get_frame_num_from_filename(name):
+    """从 xxx.jpg 或 xxx_2.jpg 中提取前面的数字帧号"""
+    name = os.path.splitext(os.path.basename(name))[0]
+    m = re.match(r"(\d+)", name)
+    return int(m.group(1)) if m else None
+
+
+# ==============================================================
+# 2. 在 key 文件夹中收集 start~end 区间的所有 evidence
+# ==============================================================
+def collect_evidence_images(folder, start_frame, end_frame):
+    if not os.path.exists(folder):
+        return []
+
+    imgs = []
+    for f in os.listdir(folder):
+        if f.lower().endswith(".jpg"):
+            n = get_frame_num_from_filename(f)
+            if n is not None and start_frame <= n <= end_frame:
+                imgs.append(os.path.join(folder, f))
+    return sorted(imgs)
+
+
+# ==============================================================
+# 3. period → 起止帧
+# ==============================================================
+def get_period_range(period_list):
+    nums = [
+        int(os.path.splitext(os.path.basename(p))[0]) for p in period_list
+    ]
+    return min(nums), max(nums)
+
+
+# ==============================================================
+# 4. 收集整个内存里的 evidence
+# ==============================================================
+def collect_all_res_evidence(res, base_folder):
+    evidence_map = {}
+
+    for key, v in res.items():
+        period = v.get("period", [])
+        if not period:
+            continue
+
+        start_f, end_f = get_period_range(period)
+        folder = os.path.join(base_folder, key)
+
+        evidence_map[key] = collect_evidence_images(folder, start_f, end_f)
+
+    return evidence_map
+
+
+# ==============================================================
+# 5. 加载 CLIP
+# ==============================================================
+device = "cuda" if torch.cuda.is_available() else "cpu"
+clip_model, preprocess = clip.load("ViT-B/32", device=device)
+
+
+def extract_clip_feat(img_path):
+    try:
+        img = Image.open(img_path).convert("RGB")
+        img = preprocess(img).unsqueeze(0).to(device)
+        with torch.no_grad():
+            feat = clip_model.encode_image(img)
+        return feat.cpu().numpy()[0]
+    except:
+        return None
+
+
+# ==============================================================
+# 6. 为每个事件计算平均 CLIP 特征
+# ==============================================================
+def compute_avg_clip_features(evidence_map):
+    feat_dict = {}
+
+    for key, imgs in evidence_map.items():
+        feats = []
+        for p in imgs:
+            f = extract_clip_feat(p)
+            if f is not None:
+                feats.append(f)
+        if feats:
+            feat_dict[key] = np.mean(np.stack(feats), axis=0)
+
+    return feat_dict
+
+
+# ==============================================================
+# 7. 计算视觉相似度矩阵
+# ==============================================================
+def compute_similarity_matrix(feat_dict):
+    keys = list(feat_dict.keys())
+    N = len(keys)
+    sim_m = np.zeros((N, N))
+
+    for i in range(N):
+        for j in range(N):
+            f1, f2 = feat_dict[keys[i]], feat_dict[keys[j]]
+            sim = np.dot(f1, f2) / (np.linalg.norm(f1)*np.linalg.norm(f2)+1e-8)
+            sim_m[i, j] = sim
+
+    return keys, sim_m
+
+
+# ==============================================================
+# 8. center frame
+# ==============================================================
+def get_center_frame(period):
+    nums = sorted([
+        int(os.path.splitext(os.path.basename(p))[0]) for p in period
+    ])
+    return nums[len(nums)//2]
+
+
+# ==============================================================
+# 9. event length
+# ==============================================================
+def get_event_length(period):
+    nums = sorted([
+        int(os.path.splitext(os.path.basename(p))[0]) for p in period
+    ])
+    return nums[-1] - nums[0] + 1
+
+
+# ==============================================================
+# 10. 视觉 × 衰减 × 长度提升
+# ==============================================================
+def fuse_similarity(sim_matrix, keys, period_map, sigma=50):
+    """
+    sim_matrix: CLIP 视觉相似度矩阵 (NxN)
+    keys: key 顺序，与 sim_matrix 对应
+    period_map: {key: period_list} 其中 period_list 是 raw memory 的 period
+    sigma: 控制时间衰减的强度
+
+    返回:
+        sim_new: 时间-视觉融合后的矩阵
+        decay: 边界衰减矩阵
+    """
+
+    # =====================================================
+    # 1. 解析每个事件的起始帧和结束帧
+    # =====================================================
+    info = {}
+    for k in keys:
+        nums = sorted([
+            int(os.path.splitext(os.path.basename(p))[0])
+            for p in period_map[k]['period']
+        ])
+        s, e = nums[0], nums[-1]
+        info[k] = (s, e)   # (start, end)
+    
+    N = len(keys)
+    decay = np.zeros((N, N))
+    sim_new = np.zeros((N, N))
+
+    # =====================================================
+    # 2. 计算 boundary distance 衰减
+    # =====================================================
+    # 计算边界曼哈顿距离
+    for i in range(N):
+        s1, e1 = info[keys[i]]
+        for j in range(N):
+            s2, e2 = info[keys[j]]
+
+            # 段之间的最小距离（不重叠→正距离；重叠/相连→0）
+            if e1 < s2:
+                d = s2 - e1
+            elif e2 < s1:
+                d = s1 - e2
+            else:
+                d = 0
+
+            # 惩罚函数：不提升，只惩罚远距离
+            decay[i, j] = np.exp(-(d ** 2) / (2 * sigma ** 2))
+
+    sim_new = sim_matrix * decay
+    return sim_new, decay
+
+import json
+import os
+
+def build_json_outputs(events, single_periods, global_period, vid_name):
+    """
+    输入：
+        events          —— 事件名列表，例如 ['skateboard_10', 'skateboard_11', ...]
+        single_periods  —— 每个事件自己的帧列表
+        global_period   —— (全局开始帧, 全局结束帧)
+        vid_name        —— '01_0015'
+
+    输出：
+        json_all  —— 每个事件独立输出
+        json_real —— 全局异常跨度
+    """
+
+    # 用于路径前缀
+    frame_base = f"/data1/yhc/dataset/shanghaitech/testing/frames/{vid_name}"
+
+    # =====================================================
+    # 1. json_all（每个事件独立的 period）
+    # =====================================================
+    json_all = {}
+
+    for evt in events:
+        frames = single_periods[evt]
+        json_all[evt] = {
+            "period": [
+                f"{frame_base}/{f:03d}.jpg"  # 3 位数补零
+                for f in frames
+            ]
+        }
+
+    # =====================================================
+    # 2. json_real（一个合并后的大 period）
+    # =====================================================
+    start_f, end_f = global_period
+
+    # json_real = {
+    #     prefix(event): {     # 你可以改成 prefix(event)
+    #         "period": [
+    #             f"{frame_base}/{f:03d}.jpg"
+    #             for f in range(start_f, end_f + 1)
+    #         ]
+    #     }
+    # }
+    json_real = None
+    return json_all, json_real
+
+
+
+def summarize_events(events, res):
+    """
+    输入：events ＝ ["skateboard_10", "skateboard_11", ...]
+    输出：events, single_periods, global_period
+    """
+    single_periods = {}
+    all_frames = []
+
+    for key in events:
+        frame_list = []
+        for path in res[key]["period"]:
+            f = int(os.path.splitext(os.path.basename(path))[0])
+            frame_list.append(f)
+
+        frame_list = sorted(frame_list)
+        single_periods[key] = frame_list
+        all_frames.extend(frame_list)
+
+    global_period = (min(all_frames), max(all_frames))
+
+    return events, single_periods, global_period
+
+def merge_events_by_threshold(vid_name, keys, sim_new, threshold, group_by_prefix=True):
+    """
+    输入：
+        vid_name : 用于 logger
+        keys     : 事件列表（按矩阵顺序）
+        sim_new  : NxN 相似度矩阵
+        threshold: 合并阈值
+        group_by_prefix : 
+            True  → 只在同 prefix 内合并 (原逻辑)
+            False → 所有事件跨类别一起合并
+
+    输出：
+        clusters: List[List[str]]
+    """
+
+    logger = get_logger(vid_name)
+
+    logger.info("================= 🔍 原始事件列表 =================")
+    logger.info(keys)
+
+    # ======================================================================
+    # 方式 1：按 prefix 分组（原来的逻辑）
+    # ======================================================================
+    if group_by_prefix:
+        groups = {}
+        for k in keys:
+            pref = k.split("_")[0]
+            groups.setdefault(pref, []).append(k)
+
+        logger.info("\n================= 📌 按前缀分组 =================")
+        for pref, evts in groups.items():
+            logger.info(f"{pref} → {evts}")
+
+    # ======================================================================
+    # 方式 2：不分 prefix，所有事件放一起
+    # ======================================================================
+    else:
+        groups = {"ALL": list(keys)}
+        logger.info("\n================= 📌 不按前缀分组（全局合并） =================")
+        logger.info(groups["ALL"])
+
+    clusters_all = []
+
+    # ======================================================================
+    # 根据每个 group 单独做连通分量合并
+    # ======================================================================
+    for pref, evts in groups.items():
+        logger.info(f"\n================= 🔧 处理组：{pref} =================")
+
+        # key → index
+        idx_map = {k: keys.index(k) for k in evts}
+
+        # 初始化图
+        graph = {k: set() for k in evts}
+
+        # 构建相似度边
+        for i in range(len(evts)):
+            for j in range(i + 1, len(evts)):
+                k1, k2 = evts[i], evts[j]
+                idx1, idx2 = idx_map[k1], idx_map[k2]
+                sim = sim_new[idx1, idx2]
+
+                logger.info(f"  Pair {k1} - {k2}, sim = {sim:.4f}")
+
+                if sim >= threshold:
+                    graph[k1].add(k2)
+                    graph[k2].add(k1)
+                    logger.info(f"    ✔ 合并边：{k1} ↔ {k2}")
+                else:
+                    logger.info(f"    ✘ 不合并")
+
+        # DFS 查找连通分量
+        visited = set()
+
+        for k in evts:
+            if k in visited:
+                continue
+
+            cluster = []
+            stack = [k]
+            visited.add(k)
+
+            while stack:
+                u = stack.pop()
+                cluster.append(u)
+                for v in graph[u]:
+                    if v not in visited:
+                        visited.add(v)
+                        stack.append(v)
+
+            clusters_all.append(sorted(cluster))
+            logger.info(f"  → 得到 cluster: {sorted(cluster)}")
+
+    logger.info("\n================= 🎉 最终事件簇 =================")
+    logger.info(clusters_all)
+
+    return clusters_all
+
+import os
+from collections import defaultdict
+
+def build_merged_event_json(clusters, res):
+    """
+    根据 clusters（事件簇）构建新的合并结果 JSON。
+
+    新规则：
+        majority_class = cluster 内，每类 period 总长度之和最大的那个类
+
+    参数:
+        clusters: List[List[str]]
+        res: 原 memory json，每个事件包含 { "period": [...] }
+    """
+
+    merged_json = {}
+    merged_id = 1
+
+    for cluster in clusters:
+
+        # ======================================
+        # 1️⃣ 统计每个 prefix 的 period 总帧数
+        # ======================================
+        duration_sum = defaultdict(int)
+
+        for event in cluster:
+            prefix = event.split("_")[0]
+            period_list = res[event]["period"]
+            duration_sum[prefix] += len(period_list)
+
+        # 找 period 最长的类别作为 majority class
+        majority_class = max(duration_sum.items(), key=lambda x: x[1])[0]
+
+        # ======================================
+        # 2️⃣ 收集该 cluster 的所有帧
+        # ======================================
+        all_frames = []
+        for event in cluster:
+            for p in res[event]["period"]:
+                fnum = int(os.path.splitext(os.path.basename(p))[0])
+                all_frames.append(fnum)
+
+        if not all_frames:
+            continue
+
+        s, e = min(all_frames), max(all_frames)
+        merged_frames = list(range(s, e + 1))
+
+        # ======================================
+        # 3️⃣ 构造 merged period 路径
+        # ======================================
+        sample_path = res[cluster[0]]["period"][0]
+        prefix_dir = os.path.dirname(sample_path)
+
+        merged_paths = [
+            os.path.join(prefix_dir, f"{str(i).zfill(3)}.jpg")
+            for i in merged_frames
+        ]
+
+        # ======================================
+        # 4️⃣ 写入新的 JSON
+        # ======================================
+        new_key = f"{majority_class}_merged_{merged_id}"
+
+        merged_json[new_key] = {
+            "period": merged_paths,
+            "source_events": cluster,
+            "duration_sum": dict(duration_sum),
+            "majority_class": majority_class
+        }
+
+        merged_id += 1
+
+    return merged_json
+
+def filter_clusters_by_length_and_dominant_prefix(clusters, merged_json):
+    """
+    clusters: 事件簇列表（例如 [['skateboard_2','skateboard_3'], ['running_1'], ...]）
+    merged_json: build_merged_event_json() 的输出结果
+
+    返回：
+        filtered_clusters —— 处理后的事件簇
+    """
+
+    # ========= 1) 先删掉长度 <= 3 的事件 =========
+    valid_clusters = []
+    for cluster in clusters:
+        # 找到 merged_json 中对应的合并事件
+        # merged_json key 类似 skateboard_merged_1
+        prefix = cluster[0].split("_")[0]
+
+        # 找到该 prefix 下对应的 merged_x
+        merged_keys = [k for k in merged_json if k.startswith(prefix)]
+
+        if not merged_keys:
+            continue
+
+        # 理论上一个 prefix 会有一个 merged_x，这里取第一个
+        merged_key = merged_keys[0]
+        period = merged_json[merged_key]["period"]
+
+        if len(period) > 3:
+            valid_clusters.append(cluster)
+        # 否则被丢弃（持续太短）
+
+    if not valid_clusters:
+        return []
+
+    # ========= 2) 统计每个前缀出现次数 =========
+    prefix_count = {}
+    for cluster in valid_clusters:
+        pref = cluster[0].split("_")[0]
+        prefix_count[pref] = prefix_count.get(pref, 0) + 1
+
+    # 找到出现最多的前缀（异常行为）
+    dominant_prefix = max(prefix_count, key=prefix_count.get)
+
+    # ========= 3) 只保留 dominant_prefix 的事件簇 =========
+    filtered = [
+        c for c in valid_clusters
+        if c[0].split("_")[0] == dominant_prefix
+    ]
+
+    return filtered
+
+import os
+import shutil
+
+def rewrite_res_vehicle(res, vidname):
+    """
+    1. 把 res 的 key:
+          car_x, cart_x, motorcycle_x
+       全部改为 vehicle_1, vehicle_2, ...
+    2. 同步修改文件夹:
+       /crop/{vidname}/result/{old_key} → /crop/{vidname}/result/{new_key}
+
+    返回 new_res（不修改原 res）
+    """
+
+    base_dir = f"/data0/data/yhc/new_folder/selfmodify/GroundingDINOresult/crop/{vidname}/result"
+    VEHICLE_SET = {"car", "cart", "motorcycle"}
+
+    new_res = {}
+    vehicle_counter = 1
+    rename_map = {}    # old → new
+
+    # ==== 第一步：根据 res 的 key 重命名 ====
+    for old_key, value in res.items():
+        prefix = old_key.split("_")[0]
+
+        if prefix in VEHICLE_SET:
+            new_key = f"vehicle_{vehicle_counter}"
+            vehicle_counter += 1
+        else:
+            new_key = old_key
+
+        new_res[new_key] = value
+        rename_map[old_key] = new_key
+
+    # ==== 第二步：同步修改文件夹 ====
+    for old_key, new_key in rename_map.items():
+
+        if old_key == new_key:
+            continue  # 不需要改的跳过
+
+        old_folder = os.path.join(base_dir, old_key)
+        new_folder = os.path.join(base_dir, new_key)
+
+        if os.path.isdir(old_folder):
+            # 如果 new_folder 存在，先删除或合并，这里选择删除旧目录防止冲突
+            if os.path.exists(new_folder):
+                shutil.rmtree(new_folder)
+
+            shutil.move(old_folder, new_folder)
+            print(f"📁 Rename folder: {old_key} → {new_key}")
+        else:
+            print(f"⚠️ Folder not found (skip): {old_folder}")
+
+    print(f"✅ rewrite_res_vehicle({vidname}) 完成，共 {vehicle_counter-1} 个 vehicle 事件")
+
+    return new_res
+
+
+
+def clean_merged_events(merged_json, vid_name=None):
+    """
+    输入：
+        merged_json : { event_key : {"period": [...] } }
+    
+    返回：
+        cleaned_json ：过滤后的 json
+    """
+
+    # 可选 logger
+    logger = None
+    if vid_name is not None:
+        logger = get_logger(vid_name)
+
+    def log(msg):
+        if logger:
+            logger.info(msg)
+        else:
+            print(msg)
+
+    log("============== 🧹 开始事件过滤 ==============")
+    log(f"输入事件数量：{len(merged_json)}")
+
+    # ============================================================
+    # 1. 删除 period ≤ 3 的事件
+    # ============================================================
+    short_events = []
+    valid_events = {}
+
+    for key, info in merged_json.items():
+        period = info["period"]
+
+        if len(period) > 3:
+            valid_events[key] = info
+        else:
+            short_events.append(key)
+
+    log("\n—— ❌ 删除持续 ≤ 3 帧的事件 ——")
+    log(short_events if short_events else "无")
+
+    if not valid_events:
+        log("⚠️ 所有事件都太短，返回空。")
+        return {}
+
+    # ============================================================
+    # 2. 统计每个前缀的总 period 帧数
+    # ============================================================
+    prefix_total_frames = {}
+
+    for key, info in valid_events.items():
+        pref = key.split("_")[0]
+        period_len = len(info["period"])
+
+        prefix_total_frames[pref] = prefix_total_frames.get(pref, 0) + period_len
+
+    log("\n—— 📊 各前缀总帧数 ——")
+    log(prefix_total_frames)
+
+    # 找 period 帧数总和最大的前缀
+    dominant_prefix = max(prefix_total_frames, key=prefix_total_frames.get)
+
+    log(f"\n🎯 选出异常行为前缀（按帧数总和）：{dominant_prefix}")
+
+    # ============================================================
+    # 3. 只保留 dominant_prefix 的事件
+    # ============================================================
+    cleaned_json = {
+        key: info
+        for key, info in valid_events.items()
+        if key.startswith(dominant_prefix)
+    }
+
+    removed_other_prefix = [
+        key for key in valid_events
+        if not key.startswith(dominant_prefix)
+    ]
+
+    log("\n—— ❌ 删除前缀不匹配的事件 ——")
+    log(removed_other_prefix if removed_other_prefix else "无")
+
+    # ============================================================
+    # 4. 最终输出
+    # ============================================================
+    log("\n============== ✅ 最终保留事件 ==============")
+    for key in cleaned_json:
+        log(f"{key}  共 {len(cleaned_json[key]['period'])} 帧")
+
+    return cleaned_json
+
+# ==============================================================
+# 11. main 流程（你要的核心）
+# ==============================================================
+ 
+def EMR(vid_name, version, mem_path, threshold = 0.9, folder=None):
+    logger = get_logger(vid_name)
+    # ======== memory json ========
+    res = json.load(open(mem_path))
+    # res = rewrite_res_vehicle(res, vid_name)
+    
+    # ======== evidence 根目录 ========
+    base_folder = f"/data0/data/yhc/new_folder/selfmodify/GroundingDINOresult/crop/{vid_name}/result"
+
+    # ======== 1. 收集所有 evidence 图片 ========
+    evidence_map = collect_all_res_evidence(res, base_folder)
+
+    # ======== 2. 平均 CLIP 特征 ========
+    feat_dict = compute_avg_clip_features(evidence_map)
+
+    # ======== 3. 视觉相似度矩阵 ========
+    keys, sim_matrix = compute_similarity_matrix(feat_dict)
+
+    # ======== 4. 中心帧矩阵 ========
+    center_map = {k: get_center_frame(res[k]["period"]) for k in keys}
+    N = len(keys)
+    center_dist = np.zeros((N, N), int)
+
+    for i in range(N):
+        for j in range(N):
+            center_dist[i, j] = abs(center_map[keys[i]] - center_map[keys[j]])
+
+    # ======== 5. 事件长度 ========
+    # event_length = {k: get_event_length(res[k]["period"]) for k in keys}
+
+    # ======== 6. 融合相似度 ========
+    sim_new, decay = fuse_similarity(sim_matrix, keys, res, sigma=50)
+
+    # ======== 7. 根据 threshold 删除事件（不再使用 pairs） ========
+
+    clusters = merge_events_by_threshold(vid_name, keys, sim_new, threshold=0.85, group_by_prefix=True)
+    print(clusters)
+    merged_json = build_merged_event_json(clusters, res)
+
+    # json.dump(merged_json, open("merged_events.json","w"), indent=2)
+    cleaned_json = clean_merged_events(merged_json, vid_name)
+    json.dump(cleaned_json, open(f"{folder}/emr_memory_{vid_name}_{version}.json","w"), indent=2)
+
+    # with open(f'{folder}/real_test_{version}.json', "w") as f:
+    #     json.dump(
+    #         json_real,
+    #         f,
+    #         indent=2
+    #     )
+
+
+# # ==============================================================
+# # 12. 主入口
+# # ==============================================================
+# if __name__ == "__main__":
+#     from logger import setup_logger, get_logger
+#     VID_NAME = '01_0015'
+#     VERSION = 'v10'
+#     mem_path = f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"
+#     logger, log_file = setup_logger(VID_NAME, VERSION)
+
+#     EMR(vid_name = VID_NAME, version=VERSION, mem_path=mem_path, 
+#         threshold = 0.5, folder=f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}")

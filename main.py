@@ -15,10 +15,12 @@ from PIL import Image
 import pandas as pd
 from huisu import *
 from logger import setup_logger, get_logger
+from checker import *
+from emr import EMR
 
 if __name__ == "__main__":
-    VERSION = 'v8'
-    clean_mode = 'max'
+    VERSION = 'v13'
+    clean_mode = 'emr'
     model_name = "/data0/data/yhc/paper_fuxian/AnomalyRuler/get_data/Qwen2-VL-7B"
     processor = Qwen2VLProcessor.from_pretrained(model_name, trust_remote_code=True,use_fast=False)
     model = Qwen2VLForConditionalGeneration.from_pretrained(
@@ -28,7 +30,8 @@ if __name__ == "__main__":
         trust_remote_code=True,
     )
     mmg = True
-    usr_ = True
+    usr_ = False
+    emr_ = True
     tokenizer = getattr(processor, "tokenizer", None) or AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
 
     # ==== 全局路径配置 ====
@@ -45,7 +48,7 @@ if __name__ == "__main__":
         "-n '{save_name}' "
 
     )
-    metrics_path = f"/data0/data/yhc/new_folder/selfmodify/result/overall_metrics_{VERSION}.csv"
+    metrics_path = f"/data0/data/yhc/new_folder/selfmodify/resource/auc_result/overall_metrics_{VERSION}.csv"
 
     # 如果文件存在就读取，否则新建
     if os.path.exists(metrics_path):
@@ -58,9 +61,10 @@ if __name__ == "__main__":
     flagg = True
     debug_dict = {}
     for VID_NAME in vid_list:
-        if VID_NAME not in ["01_0015"]:
-            continue
+        # if VID_NAME not in ["01_0131"]:
+        #     continue
         logger, log_file = setup_logger(VID_NAME, VERSION)
+
         try:
             STATS = {
             "INVOKE_DINO": 0,
@@ -69,8 +73,8 @@ if __name__ == "__main__":
             "LLM_TIME": 0.0
             }
             existed_vid = vid_df['vid_name'].tolist()
-            # if VID_NAME in existed_vid:
-            #     continue
+            if VID_NAME in existed_vid:
+                continue
             CROP_DIR = f"/data0/data/yhc/new_folder/selfmodify/GroundingDINOresult/crop/{VID_NAME}"
             INPUT_FOLDER = f"/data1/yhc/dataset/shanghaitech/testing/frames/{VID_NAME}"
 
@@ -89,7 +93,7 @@ if __name__ == "__main__":
 
             max_fail_streak = 3  # 允许连续3次失败
             missed_frames = []  # 临时记录这几帧路径，若之后又检测到就补回
-            memory = json.load(open(f"/data0/data/yhc/new_folder/selfmodify/ar_mem_3/ar_res_{VID_NAME}.json"))
+            memory = json.load(open(f"/data0/data/yhc/new_folder/selfmodify/ar_mem_4/ar_res_{VID_NAME}.json"))
 
             unknown_list = []
             retrived = set()
@@ -97,6 +101,7 @@ if __name__ == "__main__":
                 mmg_finished = True
                 logger.info("mmg已完成，直接进入usr")
             else:
+                clean_result(VID_NAME)
                 mmg_finished = False
             mmg_finished = False
 
@@ -111,21 +116,32 @@ if __name__ == "__main__":
                     actions = behaviour['action']
                     detect_flag = False
                     for action in actions:
-                        action_key = get_key(new_memory, action)
+                        if is_frame_revised_by_prefix(action, img_path, new_memory):
+                            logger.info(f"{img_path} has already been revised by another {action.split('_')[0]} event, skip.")
+                            continue
                         missed_frames.clear()
                         if detect_flag:
                             logger.info(f"Anomaly already detected in this frame, skipping further checks.")
                             continue
-                        action = normalize_action(action)
+                        action = normalize_action(action, img_path, VID_NAME)
+                        if not action:
+                            continue
+                        action_key = get_key(new_memory, action)
+
                         if action == 'unknown':
                             unknown_list.append(img_name)
                             logger.info(f"Unknown action found in {img_name}, skipping.")
                             continue
                         appearance = 'anomaly'
                         logger.info(f"Processing frame {frame_name} with action :{action}")
-                        cur_action, new_memory,_,max_fail_streak = upload_memory(new_memory,img_name,appearance, action_key, VID_NAME, VERSION)
+                        # check_flag = verify_anchor(VID_NAME, CROP_DIR, STATS, model, tokenizer, processor, img_path, action)
+                        # if not check_flag:
+                        #     continue
+                        evidence_path = None
+                        # cur_action, new_memory,_,max_fail_streak = upload_memory(new_memory,img_name,evidence_path, action_key, VID_NAME, VERSION)
+                        cur_action = action_key
                         # 2️⃣ 向后回溯
-                        stop_flag, prev_evidence, max_fail_streak = rollback_for_action(   
+                        stop_flag, prev_evidence, max_fail_streak, new_memory = rollback_for_action(   
                                                                     mode='mmg',
                                                                     model=model,
                                                                     tokenizer=tokenizer,
@@ -150,7 +166,7 @@ if __name__ == "__main__":
                         missed_frames.clear()
                         current_path = img_path
                         fail_count = 0
-                        stop_flag, prev_evidence, max_fail_streak = rollback_for_action(   
+                        stop_flag, prev_evidence, max_fail_streak, new_memory = rollback_for_action(   
                                                                     mode='mmg',
                                                                     model=model,
                                                                     tokenizer=tokenizer,
@@ -183,10 +199,10 @@ if __name__ == "__main__":
                 logger.info(f"🚀 Start 屎山代码 video {VID_NAME} at {log_file}")
                 logger.info(f"Input folder: {INPUT_FOLDER}")
                 logger.info(f"Crop dir: {CROP_DIR}")
-                new_memory = json.load(open(f"/data0/data/yhc/new_folder/selfmodify/result/{VID_NAME}/{clean_mode}_memory_{VID_NAME}_{VERSION}.json"))
+                new_memory = json.load(open(f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}/{clean_mode}_memory_{VID_NAME}_{VERSION}.json"))
 
                 missed_frames = []  # 临时记录这几帧路径，若之后又检测到就补回
-                memory = usr(VID_NAME, f"/data0/data/yhc/new_folder/selfmodify/result/{VID_NAME}/{clean_mode}_memory_{VID_NAME}_{VERSION}.json")
+                memory = usr(VID_NAME, f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}/{clean_mode}_memory_{VID_NAME}_{VERSION}.json")
                 unknown_list = []
                 retrived = set()
                 
@@ -214,7 +230,8 @@ if __name__ == "__main__":
                             
                         appearance = 'anomaly'
                         logger.info(f"Processing frame {frame_name} with action :{action}")
-                        cur_action, new_memory,_,_ = upload_memory(new_memory,img_name,appearance, action_key, VID_NAME, VERSION, save_p)
+                        evidence_path = None
+                        cur_action, new_memory,_,_ = upload_memory(new_memory,img_name,evidence_path, action_key, VID_NAME, VERSION, save_p)
 
                         stop_flag, prev_evidence, max_fail_streak = rollback_for_action(
                                             mode='usr',    
@@ -262,6 +279,14 @@ if __name__ == "__main__":
                                             prev_evidence=prev_evidence,
                                             max_fail_streak=max_fail_streak,
                                             rollback_frames=200)
+            
+            
+            if emr_:
+                mem_path = f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"
+
+                EMR(vid_name = VID_NAME, version=VERSION, mem_path=mem_path, 
+                    threshold = 0.5, folder=f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}")
+
             end_time = time.time()
             duration = end_time - start_time
             logger.info(f"End Time {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")

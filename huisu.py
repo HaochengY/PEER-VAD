@@ -22,24 +22,37 @@ def get_key(new_memory, action, fixed=False):
             return f"{action}_{len(existing_keys) + 1}"
         
 
-def normalize_action(action: str):
+def normalize_action(action: str, image_path: str, VID_NAME: str):
     """
     将各类动作名称统一映射为标准类别：
     'skateboard', 'bicycle', 'car', 'cart', 'running', 或 'unknown'
     """
     action = action.lower().strip()
     # 🛹 滑板类
-    if action in ("skateboarding", "skating"):
+    if action in ("skateboarding", "skating", "skateboard"):
         return "skateboard"
     # 🚲 自行车类
-    if action in ("riding", "riding_bicycle", "cycling", "motorcycle"):
+    if action in ("riding", "riding_bicycle", "cycling"):
         return "bicycle"
-    # 🚗 车辆类
-    if action == "car":
-        return "car"
-    # 🛒 推车类
-    if action == "cart":
-        return "cart"
+
+    if action in [ "motorcycle", "cart", "car"]:
+        return action
+        # yolo_result, yolo_cate = check_obj_confidence_yolo(
+        #     image_path=image_path,
+        #     obj=action,
+        #     VID_NAME=VID_NAME, 
+        #     CROP_DIR=None,
+        #     model_path="/data0/data/yhc/new_folder/methods/RAFT/yolov10l.pt",
+        #     device="cuda"
+        # )
+        # s_obj = (yolo_result is not None) and (yolo_result >= 0.2)
+        # if not s_obj:
+        #     if action == 'cart':
+        #         return action
+        #     else:
+        #         return None
+        # else:
+        #     return yolo_cate
     # 🏃‍♂️ 跑步类
     if action in ("running", "jogging", "run", "lying", "jumping"):
         return "running"
@@ -52,7 +65,7 @@ def normalize_action(action: str):
 
 
 
-def upload_memory(new_memory, img_name, appearance, action, VID_NAME, VERSION, save_p=None):
+def upload_memory(new_memory, img_name, evidence_path, action, VID_NAME, VERSION, save_p=None):
     """
     更新 memory：
     - 如果与上一个片段连续 → 合并后删除后段；
@@ -84,14 +97,14 @@ def upload_memory(new_memory, img_name, appearance, action, VID_NAME, VERSION, s
         if idx.isdigit() and int(idx) > 1:
             prev_key = f"{base}_{int(idx) - 1}"
             if prev_key in new_memory:
-                last_frame_prev = float(find_last_frame(new_memory[prev_key]["period"][-1])[-7:-4])
-                first_frame_curr = float(find_last_frame(new_memory[action]["period"][0])[-7:-4])
+                last_frame_prev = float(new_memory[prev_key]["period"][-1][-7:-4])
+                first_frame_curr = float(new_memory[action]["period"][0][-7:-4])
 
                 
-                if last_frame_prev is not None and first_frame_curr <= last_frame_prev + 1:
+                if first_frame_curr <= last_frame_prev + 1:
                     logger.info(f"🔗 检测到连续: 合并 {prev_key} + {action}")
                     new_memory[prev_key]["period"].extend(new_memory[action]["period"])
-                    new_memory[prev_key]["period"] = list(dict.fromkeys(new_memory[prev_key]["period"]))
+                    new_memory[prev_key]["period"] = list(set(dict.fromkeys(new_memory[prev_key]["period"])))
                     new_memory[prev_key]["period"].sort(
                         key=lambda x: int(os.path.splitext(os.path.basename(x))[0])
                     )
@@ -99,7 +112,21 @@ def upload_memory(new_memory, img_name, appearance, action, VID_NAME, VERSION, s
                     key = prev_key
                     stop = True
 
+    # 1118 保存证据：
+    if evidence_path:
+        evidence_dir = os.path.dirname(evidence_path)
+        final_dir = evidence_dir.replace("anomaly", f"result/{key}")
+        os.makedirs(final_dir, exist_ok=True)   # ⭐ 自动创建目录
+        final_path = evidence_path.replace("anomaly", f"result/{key}")
+        shutil.copy2(evidence_path, final_path)
+        logger.info(f"储存证据到{final_path}")
     # 保存
+
+    # ⭐⭐ 在事件级别加生成时间
+    from datetime import datetime
+    current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    for evt_data in new_memory.values():
+        evt_data["generated_time"] = current_time
     save_dir = f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}"
     os.makedirs(save_dir, exist_ok=True)
     if not save_p:
@@ -109,11 +136,11 @@ def upload_memory(new_memory, img_name, appearance, action, VID_NAME, VERSION, s
 
     with open(save_path, "w") as f:
         json.dump(
-            dict(sorted(new_memory.items(), key=lambda x: x[0])),
+            dict(sorted(new_memory.items(), key=sort_key_event)),
             f,
             indent=2
         )
-    logger.info(f"Memory 保存成功: {os.path.basename(img_name)}{save_path}")
+    logger.info(f"Memory 保存成功: {os.path.basename(img_name)} 到 {save_path}")
     length = len(new_memory[key]["period"])
     tol = get_tol(length)
     return key, new_memory, stop, tol
@@ -158,8 +185,19 @@ def eval_frame_for_action(
         s_action, prev_evidence, action_result = check_dino_result(model, tokenizer, processor,
             frame_evidence_dir, frame_name, VID_NAME, STATS, check_type="skateboard", prev_evidence=prev_evidence
         )
-        optical_result = check_speed(VID_NAME, frame_name, action) # 帧里所有物体最大的速度
-        s_opt = (optical_result is not None) and (optical_result >= 1.0)
+        if not s_action:
+            yolo_result, prev_evidence = check_obj_confidence_yolo(
+                image_path=prev_path,
+                obj=action,
+                VID_NAME=VID_NAME, 
+                CROP_DIR=CROP_DIR,
+                model_path="/data0/data/yhc/new_folder/methods/RAFT/yolov10l.pt",
+                device="cuda"
+            )
+        s_obj = (yolo_result is not None) and (yolo_result >= 0.3)
+        # 1118 滑板不设光流分支
+        # optical_result = check_speed(VID_NAME, frame_name, action) # 帧里所有物体最大的速度
+        # s_opt = (optical_result is not None) and (optical_result >= 1.0)
 
     # === 2) 推车 ===
     elif action == "cart":
@@ -175,8 +213,8 @@ def eval_frame_for_action(
         # 这类没有光流分支，就不设 optical_result
 
     # === 3) 自行车 / 车 ===
-    elif action in ["bicycle", "car"]:
-        yolo_result = check_obj_confidence_yolo(
+    elif action in ["bicycle", "car", "motorcycle"]:
+        yolo_result, prev_evidence = check_obj_confidence_yolo(
             image_path=prev_path,
             obj=action,
             VID_NAME=VID_NAME, 
@@ -208,9 +246,17 @@ def eval_frame_for_action(
         s_action, prev_evidence, action_result = check_dino_result(model, tokenizer, processor,
             frame_evidence_dir, frame_name, VID_NAME, STATS, check_type="posture", prev_evidence=prev_evidence
         )
-
-        optical_result = check_speed(VID_NAME, frame_name, action)
-        s_opt = (optical_result is not None) and (optical_result >= 1.0)
+        label = 'person'
+        if not s_action:
+            optical_result, prev_evidence = check_speed(VID_NAME, CROP_DIR, frame_name, label)
+            s_opt = optical_result >= 0.8 if optical_result else False
+    # === 4) 人体姿态类：跑 / 跳 / 打架 ===
+    elif action in ["segway"]:
+        run_grounding(prev_path, VID_NAME, CROP_DIR, STATS, frame_name=frame_name, qs="People", appearance=appearance)
+        # 姿态整体看作一种异常类型
+        s_action, prev_evidence, action_result = check_dino_result(model, tokenizer, processor,
+            frame_evidence_dir, frame_name, VID_NAME, STATS, check_type="segway", prev_evidence=prev_evidence
+        )
 
     # 其他 action：暂时不做检测，保持 False
     else:
@@ -270,13 +316,19 @@ def rollback_for_action(
             if mode == 'usr' and start_frame:
                 if start_frame == current_path:
                     break
-            prev_path = find_last_frame(current_path)
+            if step == 0:
+                prev_path = current_path
+            else:
+                prev_path = find_last_frame(current_path)
             symbol = "↩️ 回溯上一帧 "
         elif direction == 'forward':
             if mode == 'usr' and end_frame:
                 if end_frame == current_path:
                     break
-            prev_path = find_next_frame(current_path)
+            if step == 0:
+                prev_path = current_path
+            else:
+                prev_path = find_next_frame(current_path)
             symbol = "↩️ 回溯下一帧"
 
 
@@ -284,25 +336,33 @@ def rollback_for_action(
             logger.warning("No previous frame found, stopping rollback.")
             stop_flag=True
             break
+        if step > 0:
+            if is_frame_revised_by_prefix(cur_action, prev_path, new_memory):
+                logger.info(f"{prev_path} has already been revised by another {action.split('_')[0]} event, skip.")
+                break
 
         # === 如果这帧已经在 memory 里并且已经标过这个 action ===
         if prev_path in memory:
-            prev_action_list = memory[prev_path].get("action", [])
-            if action in prev_action_list:
-                logger.info(f"🛑 Frame {prev_path} already has action {action} in memory, end rollback here.")
-                # 把之前miss掉的帧补回
-                if missed_frames:
-                    logger.info(f"🔄 Found {action} again — recovering {len(missed_frames)} missed frames.")
-                    for missed_path in missed_frames:
-                        upload_memory(new_memory, missed_path, appearance, cur_action, VID_NAME, VERSION)
-                    missed_frames.clear()
-                # 不要求 stop 上层，只是本次 rollback 到头了
-                return False, prev_evidence, max_fail_streak
-            else:
-                # 这帧有 memory 但没这个 action，可以追加
-                prev_action_list.append(action)
-                logger.info(f"更新 {prev_path} action: {prev_action_list}")
+            # ===== 1118 改动 遇见memory的不连上了=====
+            # prev_action_list = memory[prev_path].get("action", [])
+            # if action in prev_action_list:
+            #     logger.info(f"🛑 Frame {prev_path} already has action {action} in memory, end rollback here.")
+            #     # 把之前miss掉的帧补回
+            #     if missed_frames:
+            #         logger.info(f"🔄 Found {action} again — recovering {len(missed_frames)} missed frames.")
+            #         for missed_path in missed_frames:
+            #             pass
+            #             # upload_memory(new_memory, missed_path, appearance, cur_action, VID_NAME, VERSION)
+            #         missed_frames.clear()
+            #     # 不要求 stop 上层，只是本次 rollback 到头了
+            #     return False, prev_evidence, max_fail_streak
 
+            # else:
+            #     # 这帧有 memory 但没这个 action，可以追加
+            #     prev_action_list.append(action)
+            #     logger.info(f"更新 {prev_path} action: {prev_action_list}")
+            # ===== 1118改动end========
+            pass
         logger.info(f"{symbol} step {step+1}: {prev_path}")
 
         frame_name = prev_path.split(".")[0][-3:]
@@ -329,32 +389,41 @@ def rollback_for_action(
         s_opt = eval_result["s_opt"]
         action_result = eval_result["action_result"]
         yolo_result = eval_result["yolo_result"]
-        optical_result = eval_result["optical_result"]
+        optical_result = eval_result["optical_result"] 
+        optical_result = float(f"{optical_result:.4f}") if optical_result is not None else None
 
         # === 最终是否算“检测到异常” ===
         detect_flag = bool(s_action or s_obj or s_opt)
-
-        logger.info(f"======= frame {frame_name} ========")
+        detect_emoji = "🏆" if detect_flag else "❌"
+        if frame_name == '233':
+            pass
+        logger.info(f"========== frame {frame_name} ===========")
+        logger.info(f" 证据路径: {prev_evidence}")
         logger.info(f" 小物体得分: {action_result}, 是否异常: {s_action}")
         logger.info(f" YOLO得分: {yolo_result}, 是否异常: {s_obj}")
         logger.info(f" 光流得分: {optical_result}, 是否异常: {s_opt}")
-        logger.info(f" 综合是否异常: {detect_flag}")
+        logger.info(f" 综合是否异常: {detect_emoji} {detect_flag}")
+        if detect_flag:
+            logger.info(f" 异常类型: {action}")
+
         logger.info("=================================")
 
         if detect_flag:
             # 先把这一路上 miss 掉的帧补回
             if missed_frames:
                 logger.info(f"🔄 Found {action} again — recovering {len(missed_frames)} missed frames.")
-                for missed_path in missed_frames:
-                    upload_memory(new_memory, missed_path, appearance, cur_action, VID_NAME, VERSION)
+                # 1118改动start missin的因为没证据，所以不加回来=====
+                # for missed_path in missed_frames:
+                #     upload_memory(new_memory, missed_path, appearance, cur_action, VID_NAME, VERSION)
+                # # 1118 改动end ======
                 missed_frames.clear()
             # 然后把当前这一帧写进 memory
-            _, _, stop_flag, max_fail_streak = upload_memory(
-                new_memory, prev_path, appearance, cur_action, VID_NAME, VERSION
+            _, new_memory, stop_flag, max_fail_streak = upload_memory(
+                new_memory, prev_path, prev_evidence, cur_action, VID_NAME, VERSION
             )
-            if stop_flag:
-                # 上层可以通过 stop_flag 决定是否整体提前退出
-                return True, prev_evidence, max_fail_streak
+            # if stop_flag:
+            #     # 上层可以通过 stop_flag 决定是否整体提前退出
+            #     return True, prev_evidence, max_fail_streak, new_memory
 
             # 成功检测到，重置 fail 计数，继续往前再滚
             current_path = prev_path
@@ -371,7 +440,7 @@ def rollback_for_action(
             logger.info(f"🛑 Consecutively failed {max_fail_streak} times. Stopping rollback.")
             break
 
-    return stop_flag, prev_evidence, max_fail_streak
+    return stop_flag, prev_evidence, max_fail_streak, new_memory
 
 
 
