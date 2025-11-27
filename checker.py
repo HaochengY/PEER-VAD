@@ -5,6 +5,11 @@ import os
 from qwen_api import *
 from ultralytics import YOLO
 from utils import save_bbox_crop
+
+
+
+SPEED_DICT = json.load(open("/data0/data/yhc/new_folder/selfmodify/test_speed_error.json"))
+
 def compare_two_faces(VID_NAME, STATA, model, tokenizer, processor, img1_path, img2_path,
                       lang="en", resize_to=(512, 512)):
     """
@@ -79,7 +84,8 @@ def compare_two_faces(VID_NAME, STATA, model, tokenizer, processor, img1_path, i
         logger.debug(f"[compare faces]{os.path.basename(img1_path)} vs {os.path.basename(img2_path)} → confidence={confidence:.3f}")
         logger.info(f"concat img at {save_path} with similarity {confidence}")
         cache[save_name] = {"path":save_path,
-                            "similarity": confidence}
+                            "similarity": confidence,
+                            "generated_time": str(datetime.now())}
         with open(save_json_path, "w") as f:
             json.dump(
                 cache,
@@ -116,12 +122,16 @@ def check_posture(model, tokenizer, processor, img_path, VID_NAME, STATS, prev_e
     对 crop 图片运行 VQA 检测是否为滑板人
     只要回答里包含 'yes' 或 'true'（大小写不敏感）就返回 True
     """
+    # if img_path == '/data0/data/yhc/new_folder/selfmodify/GroundingDINOresult/crop/08_0078/anomaly/068_1.jpg':
+    #     pass
     logger = get_logger(VID_NAME)
+    low_similarity = False
     if prev_evidence:
         similarity = compare_two_faces(VID_NAME, STATS, model, tokenizer, processor, img_path, prev_evidence)
         if similarity < 0.6:
             logger.info(f"[check_skateboard]低相似度")
-            return 0, 0
+            low_similarity = True
+            # return 0, 0
     if score is not None:
         return score, score
     for post in ['fighting', 'jumping', 'kicking', 'falling', 'squatting']:
@@ -192,7 +202,6 @@ def check_skateboard(model, tokenizer, processor, img_path, VID_NAME, STATS, pre
 
 def check_dino_result(model, tokenizer, processor, frame_evidence_dir, img_name, VID_NAME, STATS, check_type="skateboard", prev_evidence = None):
     logger = get_logger(VID_NAME)
-    
     evidence_list = sorted(glob.glob(os.path.join(frame_evidence_dir, f"{img_name}_[0-9]*.jpg")))
     if check_type in ['posture', 'cart']:
         ts = 0.6
@@ -204,7 +213,9 @@ def check_dino_result(model, tokenizer, processor, frame_evidence_dir, img_name,
     normal_scores = {}
     score_ = 0
     cache_exist = False
-    anomaly_cache_path = os.path.join(frame_evidence_dir, 'anomaly_cache.json')    
+    anomaly_cache_path = os.path.join(frame_evidence_dir, 'anomaly_cache.json')   
+    anomaly_cache_path =  anomaly_cache_path.replace("cache/", "")
+
     if os.path.exists(anomaly_cache_path):
         with open(anomaly_cache_path, "r") as f:
             cache = json.load(f)
@@ -296,17 +307,20 @@ def check_speed(vid_name, CROP_DIR, frame_name, label):
     logger = get_logger(vid_name)
 
     key_name = f"{vid_name}_{frame_name}.jpg"
-    speed_dict = json.load(open("/data0/data/yhc/new_folder/selfmodify/yhc_test.json"))
     # 帧里所有物体最大的速度
-    speed = speed_dict[key_name][label]["zscore"]
-    bbox = speed_dict[key_name][label]["bbox"]
+    try:
+        speed = SPEED_DICT[key_name]["zscore"]
+        bbox = SPEED_DICT[key_name]["bbox"]
+    except:
+        speed = None
+        bbox = None
 
     if bbox is not None:
         logger.info(f"[check_speed] Speed of {label} in {key_name} is {speed}")
                 # 保存路径
-        save_dir = f"{CROP_DIR}/anomaly"
+        save_dir = f"{CROP_DIR}/cache"
         os.makedirs(save_dir, exist_ok=True)
-        save_path = os.path.join(save_dir, f"{frame_name}.jpg")
+        save_path = os.path.join(save_dir, f"{frame_name}_optical.jpg")
         real_img_path = f"/data1/yhc/dataset/shanghaitech/testing/frames/{vid_name}/{frame_name}.jpg"
         if speed >= 0.8:
             save_bbox_crop(real_img_path, bbox, label=label, save_path=save_path)
@@ -323,9 +337,6 @@ def check_speed(vid_name, CROP_DIR, frame_name, label):
     return None, None
 
 
-    # elif action in ['skateboard']:
-    #     speed_dict = json.load(open("/data0/data/yhc/new_folder/selfmodify/all_z_speed_2.json"))
-    #     return max(speed_dict[key_name]['motorcycle'], 0)
     
 
 
@@ -391,14 +402,19 @@ def check_obj_confidence_yolo(image_path, obj, VID_NAME, CROP_DIR,
         img = Image.open(image_path).convert("RGB")
         x1, y1, x2, y2 = map(int, best_box)
         crop = img.crop((x1, y1, x2, y2))
-
+        best_conf_save = round(best_conf, 2)
         # 保存路径
         if CROP_DIR:
-            save_dir = f"{CROP_DIR}/anomaly"
+            save_dir = f"{CROP_DIR}/cache"
             os.makedirs(save_dir, exist_ok=True)
             save_path = os.path.join(save_dir, os.path.basename(image_path))
-
-            crop.save(save_path)
+            save_path = save_path.replace(".jpg", f"_{best_name}_{best_conf_save}_yolo.jpg")
+            # === 不覆盖逻辑 ===
+            if os.path.exists(save_path):
+                print(f"⚠️ 文件已存在，跳过保存：{save_path}")
+            else:
+                crop.save(save_path)
+                print(f"✅ 保存成功：{save_path}")
 
             logger.info(f"[check_obj_confidence_yolo] 🖼️ 已保存裁剪图像到: {save_path}")
 
@@ -421,60 +437,22 @@ def check_obj_confidence_yolo(image_path, obj, VID_NAME, CROP_DIR,
         return 0.0, None
 
 
-def check_car_speed(VID_NAME, image_path):
+def check_car_speed(VID_NAME, image_path, action='car'):
     logger = get_logger(VID_NAME)
-
-    speed_dict_org = json.load(open("/data0/data/yhc/new_folder/selfmodify/all_z_speed_2.json"))
+    if action == 'car':
+        ts = 0.15
+    elif action == 'bicycle':
+        ts = 0.05
     key = f"{image_path[-15:-8]}_{image_path[-7:-4]}.jpg"
-    car_speed = max(speed_dict_org[key]['car'], speed_dict_org[key]['motorcycle'], speed_dict_org[key]['bicycle'], speed_dict_org[key]['truck'])
-    if car_speed < 0.15:
-        logger.info(f"[checking_car_speed] 图中车的速度是{car_speed}，小于0.5，是静止车辆")
+    vehicle_types = ['car', 'motorcycle', 'bicycle', 'truck']
+    try:
+        car_speed = max(SPEED_DICT[key]['zscore'] for v in vehicle_types)
+    except:
+        car_speed = 0.0  # 默认高速移动
+    if car_speed < ts:
+        logger.info(f"[checking_speed] 图中{action}的速度是{car_speed}，小于{ts}，是静止车辆")
         return True
     else:
-        logger.info(f"[checking_car_speed] 图中车的速度是{car_speed}，大于0.5，是移动的车辆")
+        logger.info(f"[checking_speed] 图中{action}的速度是{car_speed}，大于{ts}，是移动的车辆")
         return False
 
-
-def verify_anchor(VID_NAME, CROP_DIR, STATS, model, tokenizer, processor, current_path, action):
-    logger = get_logger(VID_NAME)
-    s_action = False
-    s_obj = False
-    s_opt = False
-    yolo_result = -1.0
-    prev_evidence = None
-    if action in ["bicycle", "car"]:
-        yolo_result, _ = check_obj_confidence_yolo(
-            image_path=current_path,
-            obj=action,
-            VID_NAME=VID_NAME, 
-            CROP_DIR=CROP_DIR,
-            model_path="/data0/data/yhc/new_folder/methods/RAFT/yolov10l.pt",
-            device="cuda"
-        )
-        s_obj = (yolo_result is not None) and (yolo_result >= 0.3)
-        frame_name = current_path.split(".")[0][-3:]
-        frame_evidence_dir = os.path.join(CROP_DIR, 'anomaly')
-
-        # 自行车：YOLO 没检到，再用 Dino 尝试一次
-        if action == "bicycle" and not s_obj:
-            run_grounding(current_path, VID_NAME, CROP_DIR, STATS, frame_name=frame_name, qs="People", appearance='anomaly')
-            s_action, prev_evidence, action_result = check_dino_result(model, tokenizer, processor,
-                frame_evidence_dir, frame_name, VID_NAME, STATS, check_type="bicycle", prev_evidence=prev_evidence
-            )
-
-        # 车辆：静止车不当异常
-        if action == "car":
-            is_stable = check_car_speed(VID_NAME, current_path)
-            if is_stable:
-                # 静止车直接认为不异常
-                s_obj = False
-                s_opt = False
-        detect_flag = bool(s_action or s_obj or s_opt)
-        if detect_flag:
-            logger.info(f"{current_path}没问题")
-        else:
-            logger.info(f"{current_path}有问题，跳过")
-
-        return detect_flag
-    else:
-        return True

@@ -5,6 +5,58 @@ import re
 import itertools
 from logger import get_logger
 import traceback
+import os
+import re
+
+def get_last_evidence(video_id, frame_name, action):
+    """
+    在指定 GroundingDINO result 目录下，查找所有以 action 开头的文件夹，
+    从其内部收集所有帧编号，返回与 frame_name 最近的那一帧的完整路径。
+    """
+
+    root = f"/data1/yhc/dataset/shanghaitech/selfmodify/crop/{video_id}/result"
+
+    if not os.path.isdir(root):
+        print(f"❌ 路径不存在: {root}")
+        return None
+
+    # 1. 从输入 frame_name 抽取当前 frame id
+    base_nums = re.findall(r"(\d+)", frame_name)
+    if not base_nums:
+        return None
+    base = int(base_nums[-1])
+
+    # 2. 找出所有以 action 开头的子文件夹
+    action_folders = [
+        os.path.join(root, d) for d in os.listdir(root)
+        if d.startswith(action) and os.path.isdir(os.path.join(root, d))
+    ]
+
+    if not action_folders:
+        return None
+
+    # 3. 收集所有候选帧 (fid, full_path)
+    candidates = []
+
+    for folder in action_folders:
+        for f in os.listdir(folder):
+            if f.endswith(".jpg") or f.endswith(".png"):
+                nums = re.findall(r"(\d+)", f)
+                if nums:
+                    fid = int(nums[-1])
+                    full_path = os.path.join(folder, f)
+                    candidates.append((fid, full_path))
+
+    if not candidates:
+        return None
+
+    # 4. 找到 fid 与 base 最接近的
+    fid_best, fpath_best = min(candidates, key=lambda x: abs(x[0] - base))
+
+    return fpath_best
+
+
+
 
 def get_key(new_memory, action, fixed=False):
     if not fixed:
@@ -65,7 +117,7 @@ def normalize_action(action: str, image_path: str, VID_NAME: str):
 
 
 
-def upload_memory(new_memory, img_name, evidence_path, action, VID_NAME, VERSION, save_p=None):
+def upload_memory(new_memory, img_name, evidence_path, action, VID_NAME, VERSION, benchmark, save_p=None):
     """
     更新 memory：
     - 如果与上一个片段连续 → 合并后删除后段；
@@ -115,9 +167,9 @@ def upload_memory(new_memory, img_name, evidence_path, action, VID_NAME, VERSION
     # 1118 保存证据：
     if evidence_path:
         evidence_dir = os.path.dirname(evidence_path)
-        final_dir = evidence_dir.replace("anomaly", f"result/{key}")
+        final_dir = evidence_dir.replace("cache", f"result/{key}")
         os.makedirs(final_dir, exist_ok=True)   # ⭐ 自动创建目录
-        final_path = evidence_path.replace("anomaly", f"result/{key}")
+        final_path = evidence_path.replace("cache", f"result/{key}")
         shutil.copy2(evidence_path, final_path)
         logger.info(f"储存证据到{final_path}")
     # 保存
@@ -127,7 +179,7 @@ def upload_memory(new_memory, img_name, evidence_path, action, VID_NAME, VERSION
     current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     for evt_data in new_memory.values():
         evt_data["generated_time"] = current_time
-    save_dir = f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}"
+    save_dir = f"/data0/data/yhc/new_folder/selfmodify/resource/result/{benchmark}/{VID_NAME}"
     os.makedirs(save_dir, exist_ok=True)
     if not save_p:
         save_path = os.path.join(save_dir, f"original_memory_{VID_NAME}_{VERSION}.json")
@@ -171,6 +223,7 @@ def eval_frame_for_action(
         prev_evidence: 更新后的 evidence（给 check_dino_result 用）
     """
     frame_evidence_dir = os.path.join(CROP_DIR, appearance)
+    logger = get_logger(VID_NAME)
 
     s_action = False
     s_obj = False
@@ -185,20 +238,6 @@ def eval_frame_for_action(
         s_action, prev_evidence, action_result = check_dino_result(model, tokenizer, processor,
             frame_evidence_dir, frame_name, VID_NAME, STATS, check_type="skateboard", prev_evidence=prev_evidence
         )
-        if not s_action:
-            yolo_result, prev_evidence = check_obj_confidence_yolo(
-                image_path=prev_path,
-                obj=action,
-                VID_NAME=VID_NAME, 
-                CROP_DIR=CROP_DIR,
-                model_path="/data0/data/yhc/new_folder/methods/RAFT/yolov10l.pt",
-                device="cuda"
-            )
-        s_obj = (yolo_result is not None) and (yolo_result >= 0.3)
-        # 1118 滑板不设光流分支
-        # optical_result = check_speed(VID_NAME, frame_name, action) # 帧里所有物体最大的速度
-        # s_opt = (optical_result is not None) and (optical_result >= 1.0)
-
     # === 2) 推车 ===
     elif action == "cart":
         s_action, prev_evidence, action_result = check_dino_result(model, tokenizer, processor,
@@ -210,7 +249,6 @@ def eval_frame_for_action(
             s_action, prev_evidence, action_result = check_dino_result(model, tokenizer, processor,
                 frame_evidence_dir, frame_name, VID_NAME, STATS, check_type="cart", prev_evidence=prev_evidence
             )
-        # 这类没有光流分支，就不设 optical_result
 
     # === 3) 自行车 / 车 ===
     elif action in ["bicycle", "car", "motorcycle"]:
@@ -225,6 +263,7 @@ def eval_frame_for_action(
         s_obj = (yolo_result is not None) and (yolo_result >= 0.3)
 
         # 自行车：YOLO 没检到，再用 Dino 尝试一次
+        logger.info("自行车：YOLO 没检到，再用 Dino 尝试一次")
         if action == "bicycle" and not s_obj:
             run_grounding(prev_path, VID_NAME, CROP_DIR, STATS, frame_name=frame_name, qs="People", appearance=appearance)
             s_action, prev_evidence, action_result = check_dino_result(model, tokenizer, processor,
@@ -232,15 +271,15 @@ def eval_frame_for_action(
             )
 
         # 车辆：静止车不当异常
-        if action == "car":
-            is_stable = check_car_speed(VID_NAME, prev_path)
+        if action in ["car", "bicycle"]:
+            is_stable = check_car_speed(VID_NAME, prev_path, action)
             if is_stable:
-                # 静止车直接认为不异常
                 s_obj = False
                 s_opt = False
 
     # === 4) 人体姿态类：跑 / 跳 / 打架 ===
     elif action in ["running", "jumping", "fighting"]:
+
         run_grounding(prev_path, VID_NAME, CROP_DIR, STATS, frame_name=frame_name, qs="People", appearance=appearance)
         # 姿态整体看作一种异常类型
         s_action, prev_evidence, action_result = check_dino_result(model, tokenizer, processor,
@@ -264,6 +303,7 @@ def eval_frame_for_action(
 
     return {
         "s_action": s_action,
+        "action": action,
         "s_obj": s_obj,
         "s_opt": s_opt,
         "action_result": action_result,
@@ -287,6 +327,7 @@ def rollback_for_action(
     VERSION,
     CROP_DIR,
     STATS,
+    benchmark,
     memory,
     new_memory,
     start_frame,
@@ -366,7 +407,10 @@ def rollback_for_action(
         logger.info(f"{symbol} step {step+1}: {prev_path}")
 
         frame_name = prev_path.split(".")[0][-3:]
-
+        # === 1125
+        if new_memory and not prev_evidence:
+            prev_evidence = get_last_evidence(VID_NAME, frame_name, action) 
+            logger.info(f"更新 行为{action} prev_evidence 为 {prev_evidence} 以便下次检测使用")
         # === 对本帧做检测 ===
         eval_result = eval_frame_for_action(
             model=model, 
@@ -385,6 +429,7 @@ def rollback_for_action(
         prev_evidence = eval_result["prev_evidence"]
 
         s_action = eval_result["s_action"]
+        action = eval_result["action"]
         s_obj = eval_result["s_obj"]
         s_opt = eval_result["s_opt"]
         action_result = eval_result["action_result"]
@@ -419,7 +464,7 @@ def rollback_for_action(
                 missed_frames.clear()
             # 然后把当前这一帧写进 memory
             _, new_memory, stop_flag, max_fail_streak = upload_memory(
-                new_memory, prev_path, prev_evidence, cur_action, VID_NAME, VERSION
+                new_memory, prev_path, prev_evidence, cur_action, VID_NAME, VERSION, benchmark
             )
             # if stop_flag:
             #     # 上层可以通过 stop_flag 决定是否整体提前退出

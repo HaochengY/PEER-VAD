@@ -17,9 +17,11 @@ from huisu import *
 from logger import setup_logger, get_logger
 from checker import *
 from emr import EMR
+from utils import evaluate_vad_results, process_unknown
 
 if __name__ == "__main__":
-    VERSION = 'v13'
+    benchmark = 'stgnf'
+    VERSION = f'{benchmark}_v6'
     clean_mode = 'emr'
     model_name = "/data0/data/yhc/paper_fuxian/AnomalyRuler/get_data/Qwen2-VL-7B"
     processor = Qwen2VLProcessor.from_pretrained(model_name, trust_remote_code=True,use_fast=False)
@@ -48,23 +50,23 @@ if __name__ == "__main__":
         "-n '{save_name}' "
 
     )
-    metrics_path = f"/data0/data/yhc/new_folder/selfmodify/resource/auc_result/overall_metrics_{VERSION}.csv"
-
+    metrics_path = f"/data0/data/yhc/new_folder/selfmodify/resource/auc_result/{benchmark}/overall_metrics_{VERSION}.csv"
+    os.makedirs(os.path.dirname(metrics_path), exist_ok=True)
     # 如果文件存在就读取，否则新建
     if os.path.exists(metrics_path):
         vid_df = pd.read_csv(metrics_path)
     else:
-        vid_df = pd.DataFrame(columns=["vid_name", "auc_pred", "auc_pred2"])
+        vid_df = pd.DataFrame(columns=["vid_name", f"auc_base({benchmark})", "auc_OurModel(original)", "auc_OurModel(Processed)", "Improved", "Generated_time"])
 
     import numpy as np
     vid_list = np.load("file_list.npy", allow_pickle=True).tolist()
     flagg = True
     debug_dict = {}
     for VID_NAME in vid_list:
-        # if VID_NAME not in ["01_0131"]:
-        #     continue
-        logger, log_file = setup_logger(VID_NAME, VERSION)
-
+        if VID_NAME not in ["01_0030"]:
+            continue
+        # logger, log_file = setup_logger(VID_NAME, VERSION, benchmark)
+# 
         try:
             STATS = {
             "INVOKE_DINO": 0,
@@ -74,13 +76,16 @@ if __name__ == "__main__":
             }
             existed_vid = vid_df['vid_name'].tolist()
             if VID_NAME in existed_vid:
-                continue
-            CROP_DIR = f"/data0/data/yhc/new_folder/selfmodify/GroundingDINOresult/crop/{VID_NAME}"
+                print(f"{VID_NAME} existed!")
+                # continue
+            # CROP_DIR = f"/data0/data/yhc/new_folder/selfmodify/GroundingDINOresult/crop/{VID_NAME}"
+            CROP_DIR = f"/data1/yhc/dataset/shanghaitech/selfmodify/crop/{VID_NAME}"
+            
             INPUT_FOLDER = f"/data1/yhc/dataset/shanghaitech/testing/frames/{VID_NAME}"
 
             # ==== 初始化日志 ====
             # 独立 logger
-            logger,log_file = setup_logger(VID_NAME, VERSION)
+            logger,log_file = setup_logger(VID_NAME, VERSION, benchmark)
 
             logger.info(f"🚀 Start processing video {VID_NAME} at {log_file}")
             start_time = time.time()
@@ -93,17 +98,20 @@ if __name__ == "__main__":
 
             max_fail_streak = 3  # 允许连续3次失败
             missed_frames = []  # 临时记录这几帧路径，若之后又检测到就补回
-            memory = json.load(open(f"/data0/data/yhc/new_folder/selfmodify/ar_mem_4/ar_res_{VID_NAME}.json"))
+            memory = json.load(open(f"/data0/data/yhc/new_folder/selfmodify/benchmark_memory/{benchmark}_mem_2/{benchmark}_res_{VID_NAME}.json"))
+            # 1123 update 本视频出现过的unknown全部检验一遍
+            process_unknown(memory, method='all')
 
             unknown_list = []
             retrived = set()
-            if os.path.exists(f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"):
+            if False:
+            # if os.path.exists(f"/data0/data/yhc/new_folder/selfmodify/resource/result/{benchmark}/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"):
                 mmg_finished = True
-                logger.info("mmg已完成，直接进入usr")
+                logger.info("mmg已完成，直接进入emr")
             else:
                 clean_result(VID_NAME)
                 mmg_finished = False
-            mmg_finished = False
+            # mmg_finished = False # 调试mmg开关
 
             if mmg and not mmg_finished:
                 for img_name in memory.keys():
@@ -132,7 +140,7 @@ if __name__ == "__main__":
                             unknown_list.append(img_name)
                             logger.info(f"Unknown action found in {img_name}, skipping.")
                             continue
-                        appearance = 'anomaly'
+                        appearance = 'cache'
                         logger.info(f"Processing frame {frame_name} with action :{action}")
                         # check_flag = verify_anchor(VID_NAME, CROP_DIR, STATS, model, tokenizer, processor, img_path, action)
                         # if not check_flag:
@@ -155,6 +163,7 @@ if __name__ == "__main__":
                                                                     VERSION=VERSION,
                                                                     CROP_DIR=CROP_DIR,
                                                                     STATS = STATS,
+                                                                    benchmark=benchmark,
                                                                     memory=memory,
                                                                     new_memory=new_memory,
                                                                     start_frame=None,
@@ -180,6 +189,7 @@ if __name__ == "__main__":
                                                                     VERSION=VERSION,
                                                                     CROP_DIR=CROP_DIR,
                                                                     STATS = STATS,
+                                                                    benchmark=benchmark,
                                                                     memory=memory,
                                                                     new_memory=new_memory,
                                                                     start_frame=None,
@@ -228,7 +238,7 @@ if __name__ == "__main__":
                             continue
                         action = normalize_action(action)
                             
-                        appearance = 'anomaly'
+                        appearance = 'cache'
                         logger.info(f"Processing frame {frame_name} with action :{action}")
                         evidence_path = None
                         cur_action, new_memory,_,_ = upload_memory(new_memory,img_name,evidence_path, action_key, VID_NAME, VERSION, save_p)
@@ -247,6 +257,7 @@ if __name__ == "__main__":
                                             VERSION=VERSION,
                                             CROP_DIR=CROP_DIR,
                                             STATS = STATS,
+                                            benchmark=benchmark,
                                             memory=memory,
                                             new_memory=new_memory,
                                             start_frame=start_frame,
@@ -272,6 +283,7 @@ if __name__ == "__main__":
                                             VERSION=VERSION,
                                             CROP_DIR=CROP_DIR,
                                             STATS = STATS,
+                                            benchmark=benchmark,
                                             memory=memory,
                                             new_memory=new_memory,
                                             start_frame=start_frame,
@@ -282,23 +294,29 @@ if __name__ == "__main__":
             
             
             if emr_:
-                mem_path = f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"
+                mem_path = f"/data0/data/yhc/new_folder/selfmodify/resource/result/{benchmark}/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"
 
                 EMR(vid_name = VID_NAME, version=VERSION, mem_path=mem_path, 
-                    threshold = 0.5, folder=f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}")
+                    threshold = 0.5, folder=f"/data0/data/yhc/new_folder/selfmodify/resource/result/{benchmark}/{VID_NAME}")
 
             end_time = time.time()
             duration = end_time - start_time
             logger.info(f"End Time {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
             logger.info(f"程序结束运行，总耗时：{duration:.2f} 秒")
 
-            auc_pred, auc_smooth_pred, auc_pred2, auc_smooth_pred2 = evaluate_video(VERSION, STATS, VID_NAME, duration, clean_mode)
+            auc_base, auc_model, auc_final = evaluate_video(VERSION, STATS, benchmark, VID_NAME, duration, clean_mode)
+            if auc_base > 1e-6:  # 只要大于极小值，就认为不是0
+                improvement = (auc_final - auc_base) / auc_base
+            else:
+                improvement = 0.0  # 如果 Base 是 0，无法计算提升率，记为 0
+            improved_str = f"{improvement * 100:.4f}%"
             new_row = pd.DataFrame([{
                 "vid_name": VID_NAME,
-                "auc_pred": auc_pred,
-                "auc_smooth_pred": auc_smooth_pred,
-                "auc_pred2": auc_pred2,
-                "auc_smooth_pred2": auc_smooth_pred2
+                f"auc_base({benchmark})": auc_base,
+                "auc_OurModel(original)": auc_model,
+                "auc_OurModel(Processed)": auc_final,
+                "Improved": improved_str,
+                "Generated_time": datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
             }])
             vid_df = pd.concat([vid_df, new_row], ignore_index=True)
@@ -306,19 +324,19 @@ if __name__ == "__main__":
             vid_df.to_csv(metrics_path, index=False)  
         except KeyboardInterrupt:
             print(f"🛑 检测到人为中断 KeyboardInterrupt！视频 {VID_NAME} 未继续执行。") 
-            original_mem = f"/data0/data/yhc/new_folder/selfmodify/result/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"
-            if os.path.exists(original_mem):
-                os.remove(original_mem)
-                print(f"🗑️ 已删除：{original_mem}")
-            else:
-                print(f"No {original_mem}")
+            # original_mem = f"/data0/data/yhc/new_folder/selfmodify/result/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"
+            # if os.path.exists(original_mem):
+            #     os.remove(original_mem)
+            #     print(f"🗑️ 已删除：{original_mem}")
+            # else:
+            #     print(f"No {original_mem}")
 
             raise ValueError
         except Exception as e:
             print(f"⚠️ {VID_NAME}计算失败！详细错误如下：")
             traceback.print_exc()  # ✅ 打印完整堆栈（包括文件、行号）
             # 获取完整错误堆栈
-            original_mem = f"/data0/data/yhc/new_folder/selfmodify/result/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"
+            # original_mem = f"/data0/data/yhc/new_folder/selfmodify/result/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"
 
             error_message = traceback.format_exc()
             # 发邮件通知
@@ -326,3 +344,4 @@ if __name__ == "__main__":
             time.sleep(30)
 
 
+    final_df, auc_df = evaluate_vad_results(benchmark, VERSION)

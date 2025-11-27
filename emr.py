@@ -634,7 +634,21 @@ def clean_merged_events(merged_json, vid_name=None):
         log(f"{key}  共 {len(cleaned_json[key]['period'])} 帧")
 
     return cleaned_json
+def filter_short(evidence_map):
+    """
+    过滤掉 evidence 数量 ≤ 3 的事件。
 
+    Args:
+        evidence_map (dict): {key: [evidence_image_paths]}
+
+    Returns:
+        dict: 过滤后的 evidence_map
+    """
+    filtered_map = {
+        k: v for k, v in evidence_map.items()
+        if len(v) > 3
+    }
+    return filtered_map
 # ==============================================================
 # 11. main 流程（你要的核心）
 # ==============================================================
@@ -642,15 +656,18 @@ def clean_merged_events(merged_json, vid_name=None):
 def EMR(vid_name, version, mem_path, threshold = 0.9, folder=None):
     logger = get_logger(vid_name)
     # ======== memory json ========
-    res = json.load(open(mem_path))
+    try:
+        res = json.load(open(mem_path))
+    except:
+        return
     # res = rewrite_res_vehicle(res, vid_name)
     
     # ======== evidence 根目录 ========
-    base_folder = f"/data0/data/yhc/new_folder/selfmodify/GroundingDINOresult/crop/{vid_name}/result"
+    base_folder = f"/data1/yhc/dataset/shanghaitech/selfmodify/crop/{vid_name}/result"
 
     # ======== 1. 收集所有 evidence 图片 ========
     evidence_map = collect_all_res_evidence(res, base_folder)
-
+    evidence_map = filter_short(evidence_map)
     # ======== 2. 平均 CLIP 特征 ========
     feat_dict = compute_avg_clip_features(evidence_map)
 
