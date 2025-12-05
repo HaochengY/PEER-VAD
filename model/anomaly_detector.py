@@ -318,7 +318,7 @@ class AnomalyDetector:
         # 2. 构建检测队列
         # =======================================================
         if check_optical and check_type == 'posture':
-            check_queue = ['segway', 'posture']
+            check_queue = ['segway', "vehicle", 'posture']
         else:
             check_queue = [check_type]
         

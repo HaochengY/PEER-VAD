@@ -80,7 +80,7 @@ if __name__ == "__main__":
     # ==========================================
     for VID_NAME in vid_list:
         # 调试过滤器
-        # if VID_NAME not in ["12_0148"]: 
+        # if VID_NAME not in ["01_0016"]: 
         #     continue
         debug_emr = False
         if debug_emr:
@@ -92,7 +92,7 @@ if __name__ == "__main__":
         # 跳过已处理
         if VID_NAME in vid_df['vid_name'].tolist():
             print(f"⏭️ {VID_NAME} existed, skipping.")
-            # continue 
+            continue 
 
             if debug_emr:
                 pass

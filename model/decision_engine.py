@@ -39,7 +39,7 @@ def check_obj_confidence_yolo(
         "cart": ["car", "truck"], # 有时 cart 被识别为 truck
         "motorcycle": ["motorcycle","bicycle"],
         "bicycle": ["bicycle"],
-        "skateboard": ["skateboard","motorcycle","bicycle"]
+        "skateboard": ["skateboard"]
     }
     
     target_classes = obj_map.get(obj, [])
