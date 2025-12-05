@@ -8,8 +8,23 @@ from logger import get_logger
 import glob
 import smtplib
 from email.mime.text import MIMEText
-
-
+import re
+        # 0. 辅助函数：提取帧号
+# 假设文件名格式为 "01_0025_150.jpg" 或 "150.jpg"，取最后一个数字部分
+def get_frame_idx(filename):
+    try:
+        base = os.path.splitext(os.path.basename(filename))[0]
+        # 尝试取最后一个下划线后的部分，如果失败则取整个文件名
+        parts = base.split('_')
+        if len(parts) > 1 and parts[-1].isdigit():
+            return int(parts[-1])
+        elif base.isdigit():
+            return int(base)
+        # 针对你的特定数据格式，可能需要调整这里。
+        # 假设你的格式是 vid_frame.jpg，取最后一段
+        return int(re.findall(r'\d+', base)[-1]) 
+    except:
+        return -1
 
 def get_tol(length, l_bar=175):
     e_min = 1
@@ -43,29 +58,34 @@ import numpy as np
 from datetime import datetime
 from sklearn.metrics import roc_auc_score, confusion_matrix, classification_report
 
-def evaluate_video(VERSION, STATS, benchmark, vid_name, duration, mode=None):
+
+def evaluate_video(config, vid_name, duration, STATS, version, mode=None):
+    """
+    适配字典类型的 config
+    """
     logger = get_logger(vid_name)
+    benchmark = config['benchmark']  # 修改点：字典访问
     
-    # 定义 STG-NF 原始分数路径 (根据你之前的上下文)
-    if benchmark == 'stgnf':
-        stgnf_path = "/data0/data/yhc/new_folder/selfmodify/stg_nf.csv"
+    # 0. 路径配置
+    # result_root 在 CONFIG 中定义
+    base_dir = os.path.join(config['result_root'], benchmark, vid_name, f"{benchmark}_{version}")
+    os.makedirs(base_dir, exist_ok=True)
     
+    # GT 路径
+    df_path = os.path.join(config['df_dict_root'], f"{vid_name}.csv")
+
+    # JSON 路径
+    if not mode:
+        json_path = os.path.join(base_dir, f"original_memory_{vid_name}_{benchmark}_{version}.json")
+        out_csv_name = f"detailed_results_{version}.csv"
+    else:
+        json_path = os.path.join(base_dir, f"{mode}_memory_{vid_name}_{benchmark}_{version}.json")
+        out_csv_name = f"detailed_{mode}_results_{version}.csv"
+
+    out_txt_path = os.path.join(base_dir, f"metrics_{version}.txt")
+    out_csv_path = os.path.join(base_dir, out_csv_name)
+
     try:
-        # 路径定义
-        base_dir = f"/data0/data/yhc/new_folder/selfmodify/resource/result/{benchmark}/{vid_name}"
-        df_path = f"/data0/data/yhc/new_folder/selfmodify/df_dict/{vid_name}.csv"
-        
-        if not mode:
-            json_path = os.path.join(base_dir, f"original_memory_{vid_name}_{VERSION}.json")
-            out_csv_name = f"detailed_results_{VERSION}.csv"
-        else:
-            json_path = os.path.join(base_dir, f"{mode}_memory_{vid_name}_{VERSION}.json")
-            out_csv_name = f"detailed_{mode}_results_{VERSION}.csv"
-
-        os.makedirs(base_dir, exist_ok=True)
-        out_txt_path = os.path.join(base_dir, f"metrics_{VERSION}.txt")
-        out_csv_path = os.path.join(base_dir, out_csv_name)
-
         # 1️⃣ 读取基础 Dataframe
         if not os.path.exists(df_path):
             logger.error(f"❌ DF path not found: {df_path}")
@@ -73,60 +93,46 @@ def evaluate_video(VERSION, STATS, benchmark, vid_name, duration, mode=None):
             
         df = pd.read_csv(df_path)
 
-        # 2️⃣ 获取 Baseline Score (STG-NF / real_pred)
-        # 默认使用 df 自身的 pred 作为兜底
+        # 2️⃣ 获取 Baseline Score (STG-NF)
         df["real_pred"] = pd.to_numeric(df["pred"], errors='coerce').fillna(0)
         
-        try:
-            if benchmark == 'stgnf' and os.path.exists(stgnf_path):
-                stg_full = pd.read_csv(stgnf_path)
-                # 假设 stg_nf.csv 的 frame 列格式为 "vid_name/img_xxxxx.jpg"
-                # 筛选属于当前 vid_name 的行
-                matched_stg = stg_full[stg_full["frame"].str.contains(f"{vid_name}_", regex=False)]
+        # 检查 stgnf_path 是否在 config 中且存在
+        if benchmark == 'stgnf' and 'stgnf_path' in config and os.path.exists(config['stgnf_path']):
+            try:
+                # 这里的读取逻辑保持不变，只是路径来源变了
+                stg_full = pd.read_csv(config['stgnf_path'])
+                matched_stg = stg_full[stg_full["frame"].str.contains(f"{vid_name}", regex=False)].copy()
                 
                 if not matched_stg.empty:
                     matched_stg = matched_stg.sort_values("frame").reset_index(drop=True)
-                    # 简单的长度对齐逻辑
                     if len(matched_stg) == len(df):
                         df["real_pred"] = matched_stg["norm_score"].values
                     elif len(matched_stg) == len(df) - 1:
-                        # 头部补0
-                        padded = [0.0] + matched_stg["norm_score"].tolist()
+                        padded = np.concatenate(([0.0], matched_stg["norm_score"].values))
                         df["real_pred"] = padded
-                    else:
-                        logger.warning(f"⚠️ STG-NF length mismatch: {len(matched_stg)} vs {len(df)}")
-        except Exception as e:
-            logger.warning(f"⚠️ Failed to load STG-NF scores: {e}")
+            except Exception as e:
+                logger.warning(f"⚠️ Failed to load STG-NF scores: {e}")
 
-        # 3️⃣ 获取 Model Output (pred2 from JSON)
+        # 3️⃣ 获取 Model Output (Set + Vectorization)
         try:
-            with open(json_path, 'r') as f:
-                res = json.load(f)
-            
-            pred_frames = []
-            for k, v in res.items():
-                if 'period' in v:
-                    pred_frames.extend(v['period'])
-            pred_frames = set(pred_frames)
-
-            # 构建 pred2 列: 格式化匹配 logic
-            # 假设 df['frame'] 是文件名，而 json 里是完整路径
-            # 我们构造一种通用的匹配键
-            matched_indices = []
-            for idx, row in df.iterrows():
-                # 这里根据你实际的 json 格式调整。
-                # 假设 json 里是 "01_001/img_001.jpg" 或类似的
-                # 假设 df 里是 "img_001.jpg"
-                # 最稳妥是把 row['frame'] 转换成和 json 一样的格式对比
-                fname = row['frame'].split('_')[-1] # 只取文件名
-                # 检查这个文件名是否出现在 json 的任何路径结尾
-                is_anomaly = any(p.endswith(fname) for p in pred_frames)
-                matched_indices.append(1 if is_anomaly else 0)
-            
-            df["pred2"] = matched_indices
-            
+            if os.path.exists(json_path):
+                with open(json_path, 'r') as f:
+                    res = json.load(f)
+                
+                anomaly_frames = set()
+                for k, v in res.items():
+                    if 'period' in v:
+                        for p in v['period']:
+                            anomaly_frames.add(f"{vid_name}_{os.path.basename(p)}")
+                
+                # 向量化匹配
+                df_filenames = df['frame'].apply(os.path.basename)
+                df["pred2"] = df_filenames.isin(anomaly_frames).astype(int)
+            else:
+                # logger.warning(f"⚠️ JSON not found: {json_path}")
+                df["pred2"] = 0
         except Exception as e:
-            logger.warning(f"⚠️ Failed to process JSON: {e}, setting pred2 to 0")
+            logger.warning(f"⚠️ Failed to process JSON: {e}")
             df["pred2"] = 0
 
         # 4️⃣ 类型转换与 Final 计算
@@ -134,76 +140,44 @@ def evaluate_video(VERSION, STATS, benchmark, vid_name, duration, mode=None):
         df["real_pred"] = pd.to_numeric(df["real_pred"], errors="coerce").fillna(0)
         df["pred2"] = pd.to_numeric(df["pred2"], errors="coerce").fillna(0)
 
-        # 计算 Final Pred (融合)
-        # ⚠️ 请确保 compute_final_value 可用，否则使用下面简单的加权兜底
-        if 'compute_final_value' in globals():
-            df["final_pred"] = df.apply(lambda r: compute_final_value(r["pred2"], r["real_pred"]), axis=1)
-        else:
-            # 默认兜底逻辑：简单的加权或者取最大值
-            df["final_pred"] = df["pred2"] * 0.5 + df["real_pred"] * 0.5
+        # 确保 compute_final_value 存在
+        df["final_pred"] = df.apply(lambda r: compute_final_value(r["pred2"], r["real_pred"]), axis=1)
 
-        # 5️⃣ 统一平滑 (Smoothing) - Span=10
+        # 5️⃣ 平滑
         for col in ["real_pred", "pred2", "final_pred"]:
             df[f"{col}_smooth"] = df[col].ewm(span=10, adjust=True).mean()
 
-        # 6️⃣ 计算 AUC 指标 (Baseline, Model, Final)
-        auc_results = {}
-        targets = {
-            "Base (STG-NF)": "real_pred_smooth",
-            "Model (Pred2)": "pred2_smooth", 
-            "Final (Fused)": "final_pred_smooth"
-        }
-
+        # 6️⃣ AUC
+        auc_results = {"Base": 0.0, "Model": 0.0, "Final": 0.0}
         if len(df["label"].unique()) >= 2:
-            for name, col in targets.items():
-                try:
-                    auc_results[name] = roc_auc_score(df["label"], df[col])
-                except:
-                    auc_results[name] = 0.0
-        else:
-            logger.warning("⚠️ Only one class in labels, AUC=0")
-            for name in targets:
-                auc_results[name] = 0.0
+            try:
+                auc_results["Base"] = roc_auc_score(df["label"], df["real_pred_smooth"])
+                auc_results["Model"] = roc_auc_score(df["label"], df["pred2_smooth"])
+                auc_results["Final"] = roc_auc_score(df["label"], df["final_pred_smooth"])
+            except:
+                pass
 
-        auc_base = auc_results["Base (STG-NF)"]
-        auc_model = auc_results["Model (Pred2)"]
-        auc_final = auc_results["Final (Fused)"]
+        auc_base, auc_model, auc_final = auc_results["Base"], auc_results["Model"], auc_results["Final"]
 
-        # 7️⃣ 生成报告 (Metrics.txt)
+        # 7️⃣ 写报告
         with open(out_txt_path, "w") as f:
             f.write(f"📊 Evaluation for {vid_name} ({benchmark})\n")
             f.write(f"🕒 Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
             f.write(f"⏱️ Duration: {duration}\n")
-            f.write(f"🔢 Stats: LLM={STATS.get('INVOKE_LLM',0)} ({STATS.get('LLM_TIME',0):.2f}s), "
-                    f"DINO={STATS.get('INVOKE_DINO',0)} ({STATS.get('DINO_TIME',0):.2f}s)\n")
-            f.write("="*50 + "\n\n")
+            f.write(f"🏆 AUC Scores (Smoothed):\n")
+            f.write(f"  🔹 Base: {auc_base:.4f}\n")
+            f.write(f"  🔸 Model: {auc_model:.4f}\n")
+            f.write(f"  🚀 Final: {auc_final:.4f}\n")
             
-            f.write("🏆 AUC Scores (Smoothed):\n")
-            f.write(f"  🔹 Base (STG-NF): {auc_base:.4f}\n")
-            f.write(f"  🔸 Model (Pred2): {auc_model:.4f}\n")
-            f.write(f"  🚀 Final (Fused): {auc_final:.4f}\n\n")
-            
-            f.write("="*50 + "\n")
-            # 简单的 Classification Report (基于 Final Pred Smooth > 0.5)
-            try:
-                # 这里的阈值0.5可能需要根据实际情况调整，或者不输出Report只看AUC
-                binary_preds = (df["final_pred_smooth"] > 0.5).astype(int)
-                report = classification_report(df["label"], binary_preds, digits=4, zero_division=0)
-                f.write(f"Classification Report (Final Smooth > 0.5):\n{report}\n")
-            except:
-                f.write("Classification Report Failed.\n")
-
-        # 8️⃣ 保存详细 CSV
         df.to_csv(out_csv_path, index=False)
+        logger.info(f"✅ {vid_name} Done! Base={auc_base:.4f} | Original={auc_model:.4f} | Smoothed={auc_final:.4f}")
         
-        logger.info(f"✅ {vid_name} Done! Base={auc_base:.4f} | Model={auc_model:.4f} | Final={auc_final:.4f}")
-        
-        # 返回三个主要的平滑 AUC
         return auc_base, auc_model, auc_final
 
     except Exception as e:
-        logger.error(f"❌ Critical Error in {vid_name}: {e}", exc_info=True)
+        logger.error(f"❌ Error in {vid_name}: {e}", exc_info=True)
         return 0, 0, 0
+    
 
 
 def clean_result(vid_name):

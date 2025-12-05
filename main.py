@@ -20,7 +20,7 @@ from emr import EMR
 from utils import evaluate_vad_results, process_unknown
 
 if __name__ == "__main__":
-    benchmark = 'stgnf'
+    benchmark = 'ar'
     VERSION = f'{benchmark}_v6'
     clean_mode = 'emr'
     model_name = "/data0/data/yhc/paper_fuxian/AnomalyRuler/get_data/Qwen2-VL-7B"
@@ -63,7 +63,7 @@ if __name__ == "__main__":
     flagg = True
     debug_dict = {}
     for VID_NAME in vid_list:
-        if VID_NAME not in ["01_0030"]:
+        if VID_NAME not in ["01_0141"]:
             continue
         # logger, log_file = setup_logger(VID_NAME, VERSION, benchmark)
 # 
@@ -98,7 +98,7 @@ if __name__ == "__main__":
 
             max_fail_streak = 3  # 允许连续3次失败
             missed_frames = []  # 临时记录这几帧路径，若之后又检测到就补回
-            memory = json.load(open(f"/data0/data/yhc/new_folder/selfmodify/benchmark_memory/{benchmark}_mem_2/{benchmark}_res_{VID_NAME}.json"))
+            memory = json.load(open(f"/data0/data/yhc/new_folder/selfmodify/benchmark_memory/{benchmark}_mem_4/{benchmark}_res_{VID_NAME}.json"))
             # 1123 update 本视频出现过的unknown全部检验一遍
             process_unknown(memory, method='all')
 
@@ -197,102 +197,6 @@ if __name__ == "__main__":
                                                                     prev_evidence=prev_evidence,
                                                                     max_fail_streak=max_fail_streak,
                                                                     rollback_frames=200)
-            # 屎山代码开始：
-            if usr_:
-                if os.path.exists(f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"):
-                    mem_path = f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"
-                    save_p = f"{clean_mode}_memory_{VID_NAME}_{VERSION}.json"
-
-                else:
-                    raise KeyError
-                clean_memory(VID_NAME, mem_path, clean_mode)
-                logger.info(f"🚀 Start 屎山代码 video {VID_NAME} at {log_file}")
-                logger.info(f"Input folder: {INPUT_FOLDER}")
-                logger.info(f"Crop dir: {CROP_DIR}")
-                new_memory = json.load(open(f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}/{clean_mode}_memory_{VID_NAME}_{VERSION}.json"))
-
-                missed_frames = []  # 临时记录这几帧路径，若之后又检测到就补回
-                memory = usr(VID_NAME, f"/data0/data/yhc/new_folder/selfmodify/resource/result/{VID_NAME}/{clean_mode}_memory_{VID_NAME}_{VERSION}.json")
-                unknown_list = []
-                retrived = set()
-                
-                for img_name in memory:
-                    prev_evidence = None
-                    img_path = os.path.join(INPUT_FOLDER, img_name)
-                    logger.info(f"Processing: {img_path}")
-                    frame_name = img_path.split(".")[0][-3:]
-                    behaviour = memory[img_name]
-                    fail_count = 0
-                    actions = behaviour['action']
-                    max_fail_streak = get_tol(behaviour['length'])
-                    start_frame = behaviour['start']
-                    end_frame= behaviour['end']
-
-                    detect_flag = False
-                    for action in actions:
-                        if action != 'unknown':
-                            action_key = get_key(new_memory, action, fixed=True)
-                        missed_frames.clear()
-                        if detect_flag:
-                            logger.info(f"Anomaly already detected in this frame, skipping further checks.")
-                            continue
-                        action = normalize_action(action)
-                            
-                        appearance = 'cache'
-                        logger.info(f"Processing frame {frame_name} with action :{action}")
-                        evidence_path = None
-                        cur_action, new_memory,_,_ = upload_memory(new_memory,img_name,evidence_path, action_key, VID_NAME, VERSION, save_p)
-
-                        stop_flag, prev_evidence, max_fail_streak = rollback_for_action(
-                                            mode='usr',    
-                                            model=model,
-                                            tokenizer=tokenizer,
-                                            processor=processor,
-                                            direction='backward',
-                                            action=action,
-                                            cur_action=cur_action,
-                                            appearance=appearance,
-                                            img_path=img_path,
-                                            VID_NAME=VID_NAME,
-                                            VERSION=VERSION,
-                                            CROP_DIR=CROP_DIR,
-                                            STATS = STATS,
-                                            benchmark=benchmark,
-                                            memory=memory,
-                                            new_memory=new_memory,
-                                            start_frame=start_frame,
-                                            end_frame=end_frame,
-                                            prev_evidence=prev_evidence,
-                                            max_fail_streak=max_fail_streak,
-                                            rollback_frames=200)
-                        
-                        missed_frames.clear()
-                        current_path = img_path
-                        fail_count = 0
-                        stop_flag, prev_evidence, max_fail_streak = rollback_for_action(    
-                                            mode='usr',    
-                                            model=model,
-                                            tokenizer=tokenizer,
-                                            processor=processor,
-                                            direction='forward',
-                                            action=action,
-                                            cur_action=cur_action,
-                                            appearance=appearance,
-                                            img_path=img_path,
-                                            VID_NAME=VID_NAME,
-                                            VERSION=VERSION,
-                                            CROP_DIR=CROP_DIR,
-                                            STATS = STATS,
-                                            benchmark=benchmark,
-                                            memory=memory,
-                                            new_memory=new_memory,
-                                            start_frame=start_frame,
-                                            end_frame=end_frame,
-                                            prev_evidence=prev_evidence,
-                                            max_fail_streak=max_fail_streak,
-                                            rollback_frames=200)
-            
-            
             if emr_:
                 mem_path = f"/data0/data/yhc/new_folder/selfmodify/resource/result/{benchmark}/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"
 

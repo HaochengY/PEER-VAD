@@ -89,22 +89,6 @@ def normalize_action(action: str, image_path: str, VID_NAME: str):
 
     if action in [ "motorcycle", "cart", "car"]:
         return action
-        # yolo_result, yolo_cate = check_obj_confidence_yolo(
-        #     image_path=image_path,
-        #     obj=action,
-        #     VID_NAME=VID_NAME, 
-        #     CROP_DIR=None,
-        #     model_path="/data0/data/yhc/new_folder/methods/RAFT/yolov10l.pt",
-        #     device="cuda"
-        # )
-        # s_obj = (yolo_result is not None) and (yolo_result >= 0.2)
-        # if not s_obj:
-        #     if action == 'cart':
-        #         return action
-        #     else:
-        #         return None
-        # else:
-        #     return yolo_cate
     # 🏃‍♂️ 跑步类
     if action in ("running", "jogging", "run", "lying", "jumping"):
         return "running"

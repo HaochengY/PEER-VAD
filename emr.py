@@ -546,7 +546,7 @@ def rewrite_res_vehicle(res, vidname):
 
 
 
-def clean_merged_events(merged_json, vid_name=None):
+def clean_merged_events(merged_json, vid_name=None, clean_len=3):
     """
     输入：
         merged_json : { event_key : {"period": [...] } }
@@ -578,7 +578,7 @@ def clean_merged_events(merged_json, vid_name=None):
     for key, info in merged_json.items():
         period = info["period"]
 
-        if len(period) > 3:
+        if len(period) > clean_len:
             valid_events[key] = info
         else:
             short_events.append(key)
@@ -634,7 +634,7 @@ def clean_merged_events(merged_json, vid_name=None):
         log(f"{key}  共 {len(cleaned_json[key]['period'])} 帧")
 
     return cleaned_json
-def filter_short(evidence_map):
+def filter_short(evidence_map, group_by_prefix=True, clean_len=3):
     """
     过滤掉 evidence 数量 ≤ 3 的事件。
 
@@ -644,17 +644,21 @@ def filter_short(evidence_map):
     Returns:
         dict: 过滤后的 evidence_map
     """
-    filtered_map = {
-        k: v for k, v in evidence_map.items()
-        if len(v) > 3
-    }
-    return filtered_map
+    if group_by_prefix:
+        filtered_map = {
+            k: v for k, v in evidence_map.items()
+            if len(v) > clean_len
+        }
+        return filtered_map
+    else:
+        return evidence_map
 # ==============================================================
 # 11. main 流程（你要的核心）
 # ==============================================================
  
-def EMR(vid_name, version, mem_path, threshold = 0.9, folder=None):
+def EMR(result_root, vid_name, version, mem_path, threshold = 0.9, folder=None):
     logger = get_logger(vid_name)
+    group_by_prefix = True
     # ======== memory json ========
     try:
         res = json.load(open(mem_path))
@@ -663,11 +667,11 @@ def EMR(vid_name, version, mem_path, threshold = 0.9, folder=None):
     # res = rewrite_res_vehicle(res, vid_name)
     
     # ======== evidence 根目录 ========
-    base_folder = f"/data1/yhc/dataset/shanghaitech/selfmodify/crop/{vid_name}/result"
+    base_folder = f"{result_root}/{vid_name}/{version}"
 
     # ======== 1. 收集所有 evidence 图片 ========
     evidence_map = collect_all_res_evidence(res, base_folder)
-    evidence_map = filter_short(evidence_map)
+    # evidence_map = filter_short(evidence_map, group_by_prefix=group_by_prefix, clean_len=3)
     # ======== 2. 平均 CLIP 特征 ========
     feat_dict = compute_avg_clip_features(evidence_map)
 
@@ -691,12 +695,12 @@ def EMR(vid_name, version, mem_path, threshold = 0.9, folder=None):
 
     # ======== 7. 根据 threshold 删除事件（不再使用 pairs） ========
 
-    clusters = merge_events_by_threshold(vid_name, keys, sim_new, threshold=0.85, group_by_prefix=True)
+    clusters = merge_events_by_threshold(vid_name, keys, sim_new, threshold=0.85, group_by_prefix=group_by_prefix)
     print(clusters)
     merged_json = build_merged_event_json(clusters, res)
 
     # json.dump(merged_json, open("merged_events.json","w"), indent=2)
-    cleaned_json = clean_merged_events(merged_json, vid_name)
+    cleaned_json = clean_merged_events(merged_json, vid_name, clean_len=3)
     json.dump(cleaned_json, open(f"{folder}/emr_memory_{vid_name}_{version}.json","w"), indent=2)
 
     # with open(f'{folder}/real_test_{version}.json', "w") as f:
