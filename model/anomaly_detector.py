@@ -87,6 +87,8 @@ class AnomalyDetector:
                            'th': 0.6},
             'skateboard': {'qs': ['Is the person skateboarding? Check strictly for a board with wheels.'], 'th': 0.6},
             'vehicle': {'qs': ['Is there a vehicle?'], 'th': 0.65},
+            'motorcycle': {'qs': ['Is there a motorcycle?'], 'th': 0.65},
+
        
         }
 
@@ -318,12 +320,12 @@ class AnomalyDetector:
         # 2. 构建检测队列
         # =======================================================
         if check_optical and check_type == 'posture':
-            check_queue = ['segway', "vehicle", 'posture']
+            check_queue = ['segway', "motorcycle", 'posture']
         else:
             check_queue = [check_type]
         
         if check_type == 'skateboard':
-            check_queue = ['vehicle', 'skateboard']
+            check_queue = ['motorcycle', 'skateboard']
 
         self.logger.info(f"Processing Order: {check_queue} | Total Images: {len(evidence_list)}")
 

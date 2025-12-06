@@ -24,7 +24,7 @@ from ultralytics import YOLO
 # ==== 全局配置 ====
 CONFIG = {
     "benchmark": 'stgnf',
-    "version_suffix": 'v7',
+    "version_suffix": 'v8',
     "clean_mode": 'emr',
     "model_path": "/data0/data/yhc/paper_fuxian/AnomalyRuler/get_data/Qwen2-VL-7B",
     "yolo_path": "/data0/data/yhc/new_folder/methods/RAFT/yolov10l.pt",
@@ -59,7 +59,7 @@ if __name__ == "__main__":
     # 1. 基础设置
     benchmark = CONFIG["benchmark"]
     VERSION = f'{benchmark}_{CONFIG["version_suffix"]}'
-    
+    MEM_VERSION = '3'
     # 2. 加载模型 (Loop 外)
     model, processor, tokenizer, yolo_model = load_models()
     
@@ -80,8 +80,8 @@ if __name__ == "__main__":
     # ==========================================
     for VID_NAME in vid_list:
         # 调试过滤器
-        # if VID_NAME not in ["01_0016"]: 
-        #     continue
+        if VID_NAME not in ["03_0059"]: 
+            continue
         debug_emr = False
         if debug_emr:
             resume = True
@@ -92,7 +92,7 @@ if __name__ == "__main__":
         # 跳过已处理
         if VID_NAME in vid_df['vid_name'].tolist():
             print(f"⏭️ {VID_NAME} existed, skipping.")
-            continue 
+            # continue 
 
             if debug_emr:
                 pass
@@ -108,8 +108,8 @@ if __name__ == "__main__":
             # 路径定义
             CROP_DIR = f"{CONFIG['base_data_dir']}/selfmodify/crop/{VID_NAME}"
             INPUT_FOLDER = f"{CONFIG['base_data_dir']}/testing/frames/{VID_NAME}"
-            BENCHMARK_MEM_PATH = f"/data0/data/yhc/new_folder/selfmodify/benchmark_memory/{benchmark}_mem_2/{benchmark}_res_{VID_NAME}.json"
-
+            BENCHMARK_MEM_PATH = f"/data0/data/yhc/new_folder/selfmodify/benchmark_memory/{benchmark}_mem_{MEM_VERSION}/{benchmark}_res_{VID_NAME}.json"
+            logger.info(f"Using Memory:{BENCHMARK_MEM_PATH}")
             # 统计字典
             STATS = {
                 "INVOKE_DINO": 0, "DINO_TIME": 0.0,
@@ -267,6 +267,6 @@ if __name__ == "__main__":
             # 可选：发送报警邮件
             time.sleep(30) # 冷却一下
 
-    # # --- G. 全局评估 ---
-    # print("\n🌐 Calculating Global Metrics...")
-    # final_df, auc_df = evaluate_vad_results(benchmark, VERSION)
+    # --- G. 全局评估 ---
+    print("\n🌐 Calculating Global Metrics...")
+    final_df, auc_df = evaluate_vad_results(benchmark, VERSION)

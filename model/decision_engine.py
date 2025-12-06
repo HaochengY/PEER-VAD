@@ -308,7 +308,7 @@ def run_expert_vqa(action, prev_path, frame_name, appearance, detector, state, V
 
         if is_found_any and best_evidence_list:
             scores.evidence = best_evidence_list
-            logger.info(f"[VQA] {action} detected with MAX confidence {max_vqa_score:.4f}")
+            logger.info(f"[VQA] {detected_type} detected with MAX confidence {max_vqa_score:.4f}")
     except Exception as e:
         logger.error(f"[VQA] Failed: {e}")
 

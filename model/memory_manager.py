@@ -117,6 +117,7 @@ class MemoryManager:
         base_action = action.split('_')[0] if "_" in action else action
         
         target_key = None
+        candidates = []
         
         # ==================================================
         # 2. 确定 Target Key (优先级: Manual > Force > Auto)
@@ -152,8 +153,17 @@ class MemoryManager:
                 
                 # 判断当前帧是否在 [Start-Tol, End+Tol] 范围内
                 if (start_frame - TOLERANCE) <= curr_frame_idx <= (end_frame + TOLERANCE):
-                    target_key = key
-                    break 
+                    midpoint = (start_frame + end_frame) / 2
+                    distance = abs(midpoint - curr_frame_idx)
+                    candidates.append((distance, key))
+                    
+            # 循环结束后，从所有匹配的候选者中，选择距离最小的一个
+            if candidates:
+                # 按照距离 (index 0) 排序
+                candidates.sort(key=lambda x: x[0])
+                
+                # 选取最近的 key
+                target_key = candidates[0][1]
 
         # ==================================================
         # 3. 执行：归入 (Merge) OR 新建 (Create)

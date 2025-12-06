@@ -225,7 +225,6 @@ def eval_frame_for_action(
             logger.warning(f"[VQA] Detection failed in human action: {e}")
 
         if scores.vqa_conf > 0.6:
-            action = scores.detected_type
             is_anomaly = True
             reason = f"🚨 [VQA] {action} detected with confidence {scores.vqa_conf}."
         else:
@@ -253,6 +252,8 @@ def eval_frame_for_action(
         else:
             pass
     if is_anomaly:
+        action = scores.detected_type
+
         logger.info(f"🚨 [Final Decision] {action} 判定异常: {reason}")
     else:
         logger.info(f"[Decision] {action} 判定正常: {reason}")
@@ -377,15 +378,12 @@ def rollback_for_action(
             existing_keys = [k for k in memory_manager.memory.keys() if k.startswith(new_action)]
             cur_action = f"{new_action}_{len(existing_keys) + 1}"
             logger.info(f"🔀 Action changed: {action} -> {new_action}. New key: {cur_action}")
-            action = new_action # 更新当前追踪的 action，确保后续 Prompt 正确
+            # action = new_action # 更新当前追踪的 action，确保后续 Prompt 正确
         
         # --- 5. 处理结果 ---
         if detect_flag:
             # logger.info(f"[判定异常] {action} confirmed in {frame_name}. ({result['reason']})")
             
-            # 5.1 补回 missed frames
-            if missed_frames:
-                missed_frames.clear()
             # 5.2 写入 Memory
             if not isinstance(current_frame_evidence_list, list):
                 current_frame_evidence_list = [current_frame_evidence_list]

@@ -368,7 +368,8 @@ def evaluate_vad_results(benchmark, version="v13"):
     """
     
     # 1. 配置路径与常量
-    base_dir = "/data0/data/yhc/new_folder/selfmodify/resource/result"
+    only_version = version.split("_")[-1]
+    base_dir = "/data1/yhc/dataset/shanghaitech/selfmodify/result"
     root = os.path.join(base_dir, benchmark)
     stgnf_path = "/data0/data/yhc/new_folder/selfmodify/stg_nf.csv"
     run_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -397,7 +398,7 @@ def evaluate_vad_results(benchmark, version="v13"):
 
     # 3. 遍历视频文件夹
     for folder in sorted(os.listdir(root)):
-        csv_path = os.path.join(root, folder, f"detailed_emr_results_{version}.csv")
+        csv_path = os.path.join(root, folder, version, f"detailed_emr_results_{only_version}.csv")
         if not os.path.isfile(csv_path):
             continue
 

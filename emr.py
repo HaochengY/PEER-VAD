@@ -655,7 +655,79 @@ def filter_short(evidence_map, group_by_prefix=True, clean_len=3):
 # ==============================================================
 # 11. main 流程（你要的核心）
 # ==============================================================
- 
+from typing import Dict, Any, List, Set
+
+from typing import Dict, List, Set, Any
+
+def filter_cart_overlaps_by_path(evidence_map_dict: Dict[str, List[Any]]) -> Dict[str, List[Any]]:
+    """
+    根据路径重叠性清理 evidence_map。
+    
+    核心假设：evidence_map_dict 的值 (v) 直接就是路径列表，即 {key: [path1, path2, ...]}
+
+    逻辑:
+    1. 识别所有目标载具 (bicycle, car, etc.) 记录下的所有 Framename。
+    2. 遍历所有 'cart' 记录，移除其路径中与载具 Framename 重叠的项 (保留原始路径)。
+    3. 如果 'cart' 记录的列表变为空，则删除该 Key。
+
+    Args:
+        evidence_map_dict (Dict[str, List[Any]]): 原始记录字典。
+
+    Returns:
+        Dict[str, List[Any]]: 清理后的记录字典。
+    """
+    
+    target_prefixes = ['bicycle', 'vehicle', 'motorcycle', 'car']
+
+    # --- 辅助函数：提取用于比较的 Framename ---
+    def extract_framename(path: str) -> str:
+        """从完整路径中提取用于比较的 Framename (使用用户提供的分隔符逻辑)。"""
+        filename = path.split("/")[-1]
+        return filename.split("_")[0]
+    
+    # 1. 第一遍扫描：收集所有目标载具的 Framenames
+    all_vehicle_framenames: Set[str] = set()
+    
+    for key, paths in evidence_map_dict.items(): # paths 现在就是 List[str]
+        # 排除 'cart' 记录
+        if key.startswith('cart'):
+            continue
+        
+        # 检查 Key 是否属于目标载具类别
+        if any(key.startswith(prefix) for prefix in target_prefixes):
+            # paths 就是路径列表本身
+            framenames = [extract_framename(path) for path in paths]
+            all_vehicle_framenames.update(framenames)
+            
+    # 2. 第二遍扫描：过滤 Cart 记录
+    filtered_map = evidence_map_dict.copy()
+    keys_to_delete: List[str] = []
+
+    for key, cart_paths in evidence_map_dict.items(): # cart_paths 就是路径列表本身
+        if key.startswith('cart'):
+            
+            new_cart_paths: List[str] = []
+            
+            for original_path in cart_paths:
+                framename = extract_framename(original_path)
+                
+                # 核心逻辑：如果 Framename 不在载具的 Framenames 集合中，则保留其原始路径
+                if framename not in all_vehicle_framenames:
+                    new_cart_paths.append(original_path)
+            
+            # A. 更新记录：直接将新的路径列表赋值给 Key
+            filtered_map[key] = new_cart_paths
+            
+            # B. 检查是否需要删除
+            if not new_cart_paths:
+                keys_to_delete.append(key)
+                
+    # 3. 最终清理
+    for key in keys_to_delete:
+        del filtered_map[key]
+        
+    return filtered_map
+
 def EMR(result_root, vid_name, version, mem_path, threshold = 0.9, folder=None):
     logger = get_logger(vid_name)
     group_by_prefix = True
@@ -671,7 +743,9 @@ def EMR(result_root, vid_name, version, mem_path, threshold = 0.9, folder=None):
 
     # ======== 1. 收集所有 evidence 图片 ========
     evidence_map = collect_all_res_evidence(res, base_folder)
-    # evidence_map = filter_short(evidence_map, group_by_prefix=group_by_prefix, clean_len=3)
+    # evidence_map = filter_cart_overlaps_by_path(evidence_map)
+
+    evidence_map = filter_short(evidence_map, group_by_prefix=group_by_prefix, clean_len=2)
     # ======== 2. 平均 CLIP 特征 ========
     feat_dict = compute_avg_clip_features(evidence_map)
 
