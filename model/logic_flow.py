@@ -25,8 +25,8 @@ def normalize_action(action: str):
     if action in [ "motorcycle", "cart", "car"]:
         return action
     # 🏃‍♂️ 跑步类
-    if action in ("running", "jogging", "run", "lying", "jumping"):
-        return "running"
+    if action in ("posture","running", "jogging", "run", "lying", "jumping"):
+        return "posture"
     # ❓ 未知
     if action == "unknown":
         return "unknown"
@@ -278,8 +278,6 @@ def eval_frame_for_action(
 
 
 
-
-
 def rollback_for_action(
     detector,          
     memory_manager,    
@@ -297,33 +295,48 @@ def rollback_for_action(
     global_state,
     rollback_frames=200,
 ):
+    """
+    基于锚点 (Anchor-based) 的回溯/前溯逻辑。
+    维护一个 cur_anchor_key，除非断连或强制新建，否则所有帧都尝试归入该锚点。
+    """
     logger = get_logger(VID_NAME)
     current_path = img_path
     missed_frames = []
+    
+    # === 初始化锚点 Key ===
+    # 如果外部传入的 cur_action 是有效的（已存在于 Memory），则作为初始锚点。
+    # 否则置为 None，由后续逻辑负责在第一帧检测成功时新建。
+    cur_anchor_key = cur_action if (cur_action and cur_action in memory_manager.memory) else None
+    
     fail_count = 0
 
-    # === 🔥 修复点 1: 在这里初始化返回值 ===
-    # 如果整个回溯过程都没有找到更好的证据，至少返回最开始传进来的那个
+    # === 全局状态初始化与恢复 ===
+    # 1. 尝试从 global_state 获取最后确认的证据
     last_confirmed_evidence = global_state.anchor_path if global_state.is_tracking else prev_evidence
-    if last_confirmed_evidence and isinstance(last_confirmed_evidence, list) and len(last_confirmed_evidence)>1:
-        pass
+    
+    # 2. 如果 global_state 为空，尝试从 prev_evidence 初始化
     if not global_state.is_tracking:
-        if prev_evidence and os.path.exists(prev_evidence):
+        if prev_evidence and isinstance(prev_evidence, str) and os.path.exists(prev_evidence):
             global_state.initialize(prev_evidence)
             logger.info(f"🔄 [Rollback] Global state empty. Init from input: {os.path.basename(prev_evidence)}")
         else:
-            # 尝试从磁盘恢复 (Disk Recovery)
-            frame_name = img_path.split(".")[0][-3:]
-            recovered_path = get_last_evidence(result_root, VID_NAME, frame_name, action)
-            if recovered_path and isinstance(recovered_path, str) and os.path.exists(recovered_path):
-                global_state.initialize(recovered_path)
-                logger.info(f"📂 [Rollback] Recovered from disk: {os.path.basename(recovered_path)}")
+            # 3. 尝试从磁盘恢复 (Disk Recovery)
+            try:
+                frame_name_code = img_path.split("/")[-1].split(".")[0] # 假设文件名类似 089.jpg
+                recovered_path = get_last_evidence(result_root, VID_NAME, frame_name_code, action)
+                if recovered_path and isinstance(recovered_path, str) and os.path.exists(recovered_path):
+                    global_state.initialize(recovered_path)
+                    logger.info(f"📂 [Rollback] Recovered from disk: {os.path.basename(recovered_path)}")
+            except Exception as e:
+                logger.warning(f"⚠️ Disk recovery failed: {e}")
     else:
-        # 如果已经有锁定的目标，就继续用它，不管传入的 action 是不是变了 (ReID 优先于 Action Label)
         logger.info(f"🔄 [Rollback] Continuing with global anchor: {os.path.basename(global_state.anchor_path)}")
 
+    # === 主循环 ===
     for step in range(rollback_frames):
-        # --- 1. 确定上一帧/下一帧路径 ---
+        # ---------------------------------------------------------
+        # 1. 确定上一帧/下一帧路径
+        # ---------------------------------------------------------
         if direction == 'backward':
             prev_path = current_path if step == 0 else find_last_frame(current_path)
             symbol = "↩️"
@@ -332,32 +345,16 @@ def rollback_for_action(
             symbol = "↪️"
 
         if not prev_path:
+            logger.info("🛑 End of video sequence reached.")
             break
 
-        # # --- 2. Memory 查重 ---
-        # owner_key = None
-        # for mem_key, mem_val in memory_manager.memory.items():
-        #     if prev_path in mem_val.get("period", []):
-        #         owner_key = mem_key
-        #         break
-        
-        # if owner_key:
-        #     if "_" in owner_key and owner_key.rsplit("_", 1)[1].isdigit():
-        #         owner_prefix = owner_key.rsplit("_", 1)[0]
-        #     else:
-        #         owner_prefix = owner_key
-            
-        #     if owner_prefix == action:
-        #         logger.info(f"{symbol} ♻️ Frame {prev_path} belongs to same class '{owner_key}'. Skipping detection.")
-        #         current_path = prev_path
-        #         fail_count = 0 
-        #         continue
+        # 获取帧名用于日志和检测
+        frame_name = prev_path.split("/")[-1].split(".")[0]
+        # logger.info(f"{symbol} step {step+1}: {frame_name} (Anchor: {cur_anchor_key})")
 
-        logger.info(f"{symbol} step {step+1}: {prev_path.split('/')[-1]}({cur_action})")
-        frame_name = prev_path.split(".")[0][-3:]
-        if frame_name == '167':
-            pass
-        # --- 4. 调用 Eval (检测) ---
+        # ---------------------------------------------------------
+        # 2. 调用 Eval (检测当前帧)
+        # ---------------------------------------------------------
         result = eval_frame_for_action(
             detector=detector,
             action=action,
@@ -369,101 +366,108 @@ def rollback_for_action(
             STATS=STATS,
             state=global_state
         )
+        
         detect_flag = result["s_action"]
         current_frame_evidence_list = result["prev_evidence"]
         cache_hit = result.get("cache", False)
-        # 检查动作类别变更
-        new_action = result["action"]               
+        new_action = result["action"]
+
+        # ---------------------------------------------------------
+        # 3. 动作变更处理 (Action Change)
+        # ---------------------------------------------------------
         if new_action != action:
-            existing_keys = [k for k in memory_manager.memory.keys() if k.startswith(new_action)]
-            cur_action = f"{new_action}_{len(existing_keys) + 1}"
-            logger.info(f"🔀 Action changed: {action} -> {new_action}. New key: {cur_action}")
-            # action = new_action # 更新当前追踪的 action，确保后续 Prompt 正确
-        
-        # --- 5. 处理结果 ---
+            logger.info(f"🔀 Action changed: {action} -> {new_action}. Resetting anchor.")
+            action = new_action
+            # 动作变了，旧锚点失效，必须置空以触发新建
+            # cur_anchor_key = None 
+
+        # ---------------------------------------------------------
+        # 4. 检测成功处理 (Hit)
+        # ---------------------------------------------------------
+        # 4. 检测成功处理
         if detect_flag:
-            # logger.info(f"[判定异常] {action} confirmed in {frame_name}. ({result['reason']})")
+            if missed_frames: missed_frames.clear()
             
-            # 5.2 写入 Memory
+            # 兼容单图和多图 (Batch)
             if not isinstance(current_frame_evidence_list, list):
                 current_frame_evidence_list = [current_frame_evidence_list]
-            
-            # 判断是否为“批量强制新建”模式
-            # 如果列表 > 1，说明这几张图是同一次检测产生的 buffer，必须放进同一个新事件
-            is_batch_mode = (len(current_frame_evidence_list) > 1)
-            
-            # 用于记录批量模式下生成的那个新 Key
-            batch_created_key = None 
 
-            if current_frame_evidence_list:
-                for i, evidence in enumerate(current_frame_evidence_list):
-                    
-                    # === 核心逻辑控制 ===
-                    if is_batch_mode and not cache_hit:
-                        if i == 0:
-                            # 列表第一个：负责开天辟地，强制新建
-                            current_force = True
-                            current_manual_key = None
-                        else:
-                            # 列表后续：必须跟随第一个，强行指定 key
-                            current_force = False
-                            current_manual_key = batch_created_key 
-                    else:
-                        # 单张图片模式：正常逻辑，不强制，不指定，走就近原则
-                        # 注意：这里需要你传入外部原本的 force_new 变量（如果有的话，比如 cache_hit 取反）
-                        # 假设外部有个变量叫 should_force_new (例如 not cache_hit)
-                        current_force = False # 使用外部传入的默认 flag
-                        current_manual_key = None
-
-                    # === 路径替换逻辑 (保持不变) ===
-                    temp_path = prev_path
-                    if is_batch_mode:
-                        try:
-                            # 动态修正大图文件名里的帧号，使其与 evidence 对应
-                            prev_frame_str = prev_path.split("/")[-1].split(".")[0]
-                            cur_frame_str = evidence.split("/")[-1].split("_")[0]
-                            temp_path = prev_path.replace(prev_frame_str, cur_frame_str)
-                        except:
-                            pass
-
-                    # === 调用 Upload ===
-                    cur_action, _, stop_flag, new_max_fail = memory_manager.upload(
-                        img_name=temp_path,
-                        evidence_path=evidence,
-                        action=cur_action,
-                        force_new=current_force,
-                        manual_key=current_manual_key  # 传入指定 Key
-                    )
-                    
-                    # === 锁定 Key ===
-                    # 如果是批量模式的第一个元素，记录下刚才创建的 Key，给后面人用
-                    if is_batch_mode and i == 0:
-                        batch_created_key = cur_action                
-                last_confirmed_evidence = current_frame_evidence_list[-1]
+            # 遍历证据
+            for i, evidence in enumerate(current_frame_evidence_list):
                 
-                if new_max_fail:
-                    max_fail_streak = new_max_fail
+                # --- A. 决定传给 upload 的参数 ---
+                
+                # 默认情况：尝试合并到当前锚点
+                target_preferred_key = cur_anchor_key
+                target_force_new = False
+                
+                # 特殊情况：Batch 列表中的第 2、3...个元素 (i > 0)
+                # 必须跟随第 0 个元素刚才生成的锚点，且不能强制新建
+                if i > 0:
+                    target_preferred_key = cur_anchor_key # 使用刚刚更新过的 anchor
+                    target_force_new = False
+                else:
+                    # 对于第 0 个元素 (或者单图)：
+                    # 如果手里没有锚点 (None) 且没命中缓存，说明是全新开始，建议 MemoryManager 新建。
+                    # 但 MemoryManager 的 CASE 1 会自动处理 None，所以这里 force_new=False 即可。
+                    # 只有一种情况可能需要 force_new=True：比如外部显式重置信号（这里暂无）。
+                    # 所以只需把 cur_anchor_key (可能是 None) 传进去即可。
+                    pass
+                
+                # 路径修正逻辑 (保持不变)
+                temp_path = prev_path
+                try:
+                    if isinstance(evidence, str):
+                        prev_frame_str = prev_path.split("/")[-1].split(".")[0]
+                        cur_frame_str = evidence.split("/")[-1].split("_")[0]
+                        if prev_frame_str != cur_frame_str:
+                             temp_path = prev_path.replace(prev_frame_str, cur_frame_str)
+                except: pass
+
+                # --- B. 调用 Upload (核心) ---
+                actual_key, stop_flag, _, status = memory_manager.upload(
+                    img_name=temp_path,
+                    evidence_path=evidence,
+                    action=action,
+                    preferred_key=target_preferred_key, # 把我们想要的告诉它
+                    force_new=target_force_new
+                )
+                
+                # --- C. 根据 Upload 的结果更新锚点 ---
+                # 无论 status 是 MERGED, NEW_NO_ANCHOR 还是 NEW_TOLERANCE，
+                # actual_key 都是这一帧最终的归宿。
+                # 我们无脑更新锚点，确保下一帧（或循环下一次）能接上。
+                
+                if cur_anchor_key != actual_key:
+                    # 如果发生变化，记录日志 (可选)
+                    # logger.info(f"⚓ Anchor Update: {cur_anchor_key} -> {actual_key} [{status}]")
+                    cur_anchor_key = actual_key
+                
+                if stop_flag:
+                    pass
+
+            # 更新状态
+            if current_frame_evidence_list:
+                last_confirmed_evidence = current_frame_evidence_list[-1]
             
-            current_path = prev_path
             fail_count = 0
-            
-            if stop_flag:
-                logger.info("🛑 Memory manager requested stop.")
-                break
-            
+            current_path = prev_path
             continue
-        
+
+        # 5. 检测失败处理
         else:
-            # 未检测到
             fail_count += 1
             missed_frames.append(prev_path)
-            current_path = prev_path 
+            current_path = prev_path
             
             logger.info(f"❌ Miss streak: {fail_count}/{max_fail_streak}")
             
             if fail_count >= max_fail_streak:
-                logger.info(f"🛑 Streak failed {max_fail_streak} times. Stopping rollback.")
+                logger.info(f"🛑 Streak failed. Stopping.")
                 break
+            
+            # 注意：这里不需要把 cur_anchor_key 置为 None。
+            # 我们保留它，期望下一帧能检测到并接上 (MERGED)。
+            # 如果断太久，upload 内部逻辑会由 CASE 4 (NEW_TOLERANCE) 处理。
 
-    # 返回最后一次确认有效的证据路径
     return last_confirmed_evidence

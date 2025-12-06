@@ -88,121 +88,83 @@ class MemoryManager:
     def _sort_key(self, item):
         # 辅助排序: action_1
         return int(re.search(r'(\d+)', item[0]).group()) if re.search(r'(\d+)', item[0]) else 0
-    
-    def upload(self, img_name, evidence_path, action, force_new=False, manual_key=None):
+
+    def upload(self, img_name, evidence_path, action, preferred_key=None, force_new=False):
         """
-        基于时间连续性的记忆上传逻辑。
-        
-        Args:
-            img_name: 大图路径 (包含帧号)
-            evidence_path: Crop图片路径
-            action: 动作名称
-            force_new: 是否强制新建 (当 manual_key 为 None 时生效)
-            manual_key: 强制指定写入的事件 Key (用于批量写入时锁定目标)
+        统一上传接口：
+        1. 强制新建 -> 新建
+        2. 尝试合并到锚点 (preferred_key) -> 合并
+        3. 尝试合并到同类其他事件 (Global Search) -> 合并
+        4. 无处可去 -> 新建
         
         Returns:
-            current_key, memory, stop_flag, tol
+            final_key: 实际写入的 Key
+            stop_flag: 是否因为已存在而停止
+            tol: 当前事件的动态容差
+            status: 状态字符串
         """
         logger = get_logger(self.vid_name)
         stop = False
         current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-        # 0. 解析帧号
         curr_frame_idx = get_frame_idx(img_name)
-        if curr_frame_idx == -1:
-            logger.error(f"❌ 无法解析帧号: {img_name}")
-            return action, self.memory, True, 5
-
-        # 1. 确定基础动作类型 (去除后缀，如 car_1 -> car)
+        
         base_action = action.split('_')[0] if "_" in action else action
         
         target_key = None
-        candidates = []
-        
+        status = "" 
+
         # ==================================================
-        # 2. 确定 Target Key (优先级: Manual > Force > Auto)
+        # 决策逻辑
         # ==================================================
-        
-        if manual_key:
-            # 【A】指定模式：直接锁定目标，忽略搜索
-            target_key = manual_key
-            # 防御性代码：如果 Key 不存在则初始化
-            if target_key not in self.memory:
-                self.memory[target_key] = {
-                    "period": [], 
-                    "generate_time": current_time
-                }
-        
-        elif force_new:
-            # 【B】强制新建模式：显式置空，触发下方新建逻辑
-            logger.info(f"⚡️ [强制新建] Frame {curr_frame_idx} 收到 force_new 指令。")
-            target_key = None 
-            
+
+        # --- Priority 1: 强制新建 ---
+        if force_new:
+            target_key = None
+            status = "NEW_FORCED"
+            logger.info(f"⚡️ Force new requested. Ignoring merge check.")
+
         else:
-            # 【C】自动搜索模式：基于时间连续性 (Range Matching)
-            existing_keys = [k for k in self.memory.keys() if k == base_action or k.startswith(f"{base_action}_")]
-            TOLERANCE = 5 
+            # 只有非强制新建时，才尝试合并逻辑
             
-            for key in existing_keys:
-                period_list = self.memory[key]["period"]
-                if not period_list: continue
+            # --- Priority 2: 尝试合并到锚点 (Anchor) ---
+            if preferred_key and (preferred_key in self.memory):
+                if self._check_tolerance(preferred_key, curr_frame_idx):
+                    target_key = preferred_key
+                    status = "MERGED_ANCHOR"
+            
+            # --- Priority 3: 全局搜索 (Global Search) ---
+            # 如果锚点没接上 (target_key is None)，尝试找如同类别的其他事件
+            if target_key is None:
+                # 找出所有同类 key (例如 car_1, car_2...)
+                candidate_keys = [k for k in self.memory.keys() if k == base_action or k.startswith(f"{base_action}_")]
                 
-                # 获取该事件的时间范围
-                start_frame = get_frame_idx(period_list[0])
-                end_frame = get_frame_idx(period_list[-1])
-                
-                # 判断当前帧是否在 [Start-Tol, End+Tol] 范围内
-                if (start_frame - TOLERANCE) <= curr_frame_idx <= (end_frame + TOLERANCE):
-                    midpoint = (start_frame + end_frame) / 2
-                    distance = abs(midpoint - curr_frame_idx)
-                    candidates.append((distance, key))
+                # 按创建时间或数字后缀排序可能更好，这里简单遍历
+                for cand_key in candidate_keys:
+                    # 跳过刚刚检查失败的锚点
+                    if cand_key == preferred_key: 
+                        continue
                     
-            # 循环结束后，从所有匹配的候选者中，选择距离最小的一个
-            if candidates:
-                # 按照距离 (index 0) 排序
-                candidates.sort(key=lambda x: x[0])
-                
-                # 选取最近的 key
-                target_key = candidates[0][1]
+                    # 检查是否能塞进去
+                    if self._check_tolerance(cand_key, curr_frame_idx):
+                        target_key = cand_key
+                        status = "MERGED_GLOBAL"
+                        # logger.info(f"🔍 Global search hit: {curr_frame_idx} -> {cand_key}")
+                        break # 找到一个就停止
+            
+            # --- Priority 4: 实在接不上 -> 标记为需要新建 ---
+            if target_key is None:
+                if preferred_key:
+                    status = "NEW_TOLERANCE" # 有锚点但接不上，且也没别的地方去
+                else:
+                    status = "NEW_NO_ANCHOR" # 本来就没锚点，也没别的地方去
 
         # ==================================================
-        # 3. 执行：归入 (Merge) OR 新建 (Create)
+        # 执行操作
         # ==================================================
-        if target_key:
-            # --- 分支 A: 准备归入 target_key ---
-            
-            # 【核心修改】全局去重检查
-            # 即使我们要加到 target_key，也要先检查这张图是不是已经在 *任何* 同类事件里了
-            already_exists_anywhere = False
-            
-            # 找出所有同系 key (例如 posture_1, posture_2...)
-            all_related_keys = [k for k in self.memory.keys() if k == base_action or k.startswith(f"{base_action}_")]
-            
-            for k in all_related_keys:
-                if img_name in self.memory[k]["period"]:
-                    already_exists_anywhere = True
-                    # 如果需要调试，可以取消注释下面这行
-                    # logger.info(f"Frame {curr_frame_idx} 已存在于 {k} 中，跳过。")
-                    break
-            
-            if not already_exists_anywhere:
-                # 只有全局都不存在，才加入
-                self.memory[target_key]["period"].append(img_name)
-                # 重新排序 (按帧号)
-                self.memory[target_key]["period"].sort(key=lambda x: get_frame_idx(x))
-                self.memory[target_key]["generate_time"] = current_time
-                
-                # 非手动模式下打印日志
-                if not manual_key:
-                    logger.info(f"🔗 [合并] Frame {curr_frame_idx} 归入现有事件 {target_key}")
-            else:
-                # 如果已存在于任何地方，标记 Stop
-                stop = True
 
-        else:
-            # --- 分支 B: 创建新事件 ---
-            
-            # 计算下一个可用的 ID
+        # 分支 A: 执行新建
+        if target_key is None:
+            # 找 ID
             used_indices = []
             existing_keys = [k for k in self.memory.keys() if k == base_action or k.startswith(f"{base_action}_")]
             for k in existing_keys:
@@ -215,42 +177,56 @@ class MemoryManager:
             next_idx = max(used_indices) + 1 if used_indices else 1
             target_key = f"{base_action}_{next_idx}"
             
-            # 初始化新事件
+            # 初始化
             self.memory[target_key] = {
-                "period": [img_name],
+                "period": [],
                 "generate_time": current_time
             }
-            logger.info(f"🆕 [新建事件] Frame {curr_frame_idx} 创建新事件 {target_key}")
+            logger.info(f"🆕 [New Event] {target_key} (Reason: {status}) at Frame {curr_frame_idx}")
 
-        current_key = target_key
+        # 分支 B: 执行写入 (Merge / Insert)
+        if img_name in self.memory[target_key]["period"]:
+            stop = True
+        else:
+            self.memory[target_key]["period"].append(img_name)
+            self.memory[target_key]["period"].sort(key=lambda x: get_frame_idx(x))
+            self.memory[target_key]["generate_time"] = current_time
 
-        # 4. 保存证据图片 (Crop)
-        if evidence_path and not stop: # 如果 stop=True (已存在)，通常也不需要覆盖保存图片
+        # 保存图片
+        if evidence_path and not stop:
             try:
-                final_dir = os.path.join(self.save_dir, current_key)
+                final_dir = os.path.join(self.save_dir, target_key)
                 os.makedirs(final_dir, exist_ok=True)
                 final_path = os.path.join(final_dir, os.path.basename(evidence_path))
-                
                 if not os.path.exists(final_path):
                     shutil.copy2(evidence_path, final_path)
-            except Exception as e:
-                logger.error(f"Failed to copy evidence: {e}")
+            except Exception: pass
 
-        # 5. 写入磁盘 (保存 Memory JSON)
         self.save_memory()
         
-        # 6. 计算动态 Tolerance
-        tol = 5 # 默认值
-        if current_key in self.memory:
-            paths = self.memory[current_key]["period"]
-            if paths:
-                try:
-                    # 使用 max - min 计算跨度
-                    frame_nums = [get_frame_idx(p) for p in paths]
-                    if frame_nums:
-                        length = max(frame_nums) - min(frame_nums) + 1
-                        tol = get_tol(length) # 假设 get_tol 是外部函数
-                except Exception as e:
-                    pass
+        # 计算当前的 Tol
+        final_len = 0
+        if self.memory[target_key]["period"]:
+             frames = [get_frame_idx(p) for p in self.memory[target_key]["period"]]
+             final_len = max(frames) - min(frames) + 1
         
-        return current_key, self.memory, stop, tol
+        return target_key, stop, get_tol(final_len), status
+
+    def _check_tolerance(self, key, curr_frame_idx):
+        """辅助函数：检查当前帧是否在某个 Key 的允许时间范围内"""
+        period_list = self.memory[key]["period"]
+        if not period_list:
+            return True # 空列表默认允许插入
+            
+        frames = [get_frame_idx(p) for p in period_list]
+        if not frames: return True
+        
+        current_len = max(frames) - min(frames) + 1
+        TOLERANCE = 5
+        
+        min_f, max_f = min(frames), max(frames)
+        
+        # 只要在 [Start - Tol, End + Tol] 范围内，就算匹配
+        if (min_f - TOLERANCE) <= curr_frame_idx <= (max_f + TOLERANCE):
+            return True
+        return False

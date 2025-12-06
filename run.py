@@ -59,7 +59,7 @@ if __name__ == "__main__":
     # 1. 基础设置
     benchmark = CONFIG["benchmark"]
     VERSION = f'{benchmark}_{CONFIG["version_suffix"]}'
-    MEM_VERSION = '3'
+    MEM_VERSION = '4'
     # 2. 加载模型 (Loop 外)
     model, processor, tokenizer, yolo_model = load_models()
     
@@ -80,8 +80,8 @@ if __name__ == "__main__":
     # ==========================================
     for VID_NAME in vid_list:
         # 调试过滤器
-        if VID_NAME not in ["03_0059"]: 
-            continue
+        # if VID_NAME not in ["03_0059"]: 
+        #     continue
         debug_emr = False
         if debug_emr:
             resume = True
@@ -92,7 +92,7 @@ if __name__ == "__main__":
         # 跳过已处理
         if VID_NAME in vid_df['vid_name'].tolist():
             print(f"⏭️ {VID_NAME} existed, skipping.")
-            # continue 
+            continue 
 
             if debug_emr:
                 pass
