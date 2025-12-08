@@ -26,7 +26,7 @@ from ultralytics import YOLO
 # ==== 全局配置 ====
 CONFIG = {
     "benchmark": 'stgnf',
-    "version_suffix": 'v8',
+    "version_suffix": 'v9',
     "clean_mode": 'emr_new_2',
     "model_path": "/data0/data/yhc/paper_fuxian/AnomalyRuler/get_data/Qwen2-VL-7B",
     "yolo_path": "/data0/data/yhc/new_folder/methods/RAFT/yolov10l.pt",
@@ -85,7 +85,7 @@ if __name__ == "__main__":
         if VID_NAME not in ["01_0141"]: 
             # continue
             pass
-        debug_emr = True
+        debug_emr = False
         if debug_emr:
             resume = True
             mmg = False
@@ -239,14 +239,14 @@ if __name__ == "__main__":
                 mode=CONFIG["clean_mode"]         # 取 emr
             )
 
-            _, _ , auc_new_final = evaluate_video(
-                config=CONFIG,                  # 传入整个配置字典
-                vid_name=VID_NAME,
-                duration=duration,
-                STATS=STATS,
-                version=CONFIG["version_suffix"], # 取 v6
-                mode='emr_new_2'        # 取 emr
-            )
+            # _, _ , auc_new_final = evaluate_video(
+            #     config=CONFIG,                  # 传入整个配置字典
+            #     vid_name=VID_NAME,
+            #     duration=duration,
+            #     STATS=STATS,
+            #     version=CONFIG["version_suffix"], # 取 v6
+            #     mode='emr_new_2'        # 取 emr
+            # )
                         
             # 计算提升率
             imp_val = (auc_final - auc_base) / auc_base if auc_base > 1e-6 else 0.0
@@ -257,8 +257,6 @@ if __name__ == "__main__":
                 f"auc_base({benchmark})": auc_base,
                 "auc_OurModel(original)": auc_model,
                 "auc_OurModel(Processed)": auc_final,
-                "auc_OurModel(Processed)(NEW EMR)": auc_new_final,
-
                 "Improved": f"{imp_val * 100:.4f}%",
                 "Generated_time": datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             }
