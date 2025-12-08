@@ -264,101 +264,148 @@ def summarize_events(events, res):
 
     return events, single_periods, global_period
 
-def merge_events_by_threshold(vid_name, keys, sim_new, threshold, group_by_prefix=True):
+import numpy as np
+
+def merge_events_strict(vid_name, keys, sim_new, threshold, safeguard=0.8, group_by_prefix=True):
     """
     输入：
-        vid_name : 用于 logger
-        keys     : 事件列表（按矩阵顺序）
-        sim_new  : NxN 相似度矩阵
-        threshold: 合并阈值
-        group_by_prefix : 
-            True  → 只在同 prefix 内合并 (原逻辑)
-            False → 所有事件跨类别一起合并
-
-    输出：
-        clusters: List[List[str]]
+        threshold : 主阈值，决定两个事件是否有资格成为“朋友”
+        safeguard : 兜底阈值（保障值）。
+                    防止 A-B-C 链式误连。
+                    当试图合并簇 X 和簇 Y 时，会检查 X 和 Y 中所有节点对的相似度。
+                    只有当【最差】的一对相似度也 > safeguard 时，才允许合并。
+                    建议设为比 threshold 低一些的值（例如 threshold=0.75, safeguard=0.5）。
     """
+    
+    # 假设你有一个 get_logger 函数
+    # logger = get_logger(vid_name) 
+    # 这里为了演示方便用 print 代替，请自行替换回 logger
+    def log(msg):
+        print(msg)
 
-    logger = get_logger(vid_name)
+    log("================= 🔍 原始事件列表 =================")
+    log(keys)
 
-    logger.info("================= 🔍 原始事件列表 =================")
-    logger.info(keys)
-
-    # ======================================================================
-    # 方式 1：按 prefix 分组（原来的逻辑）
-    # ======================================================================
+    # 1. 分组逻辑（保持不变）
     if group_by_prefix:
         groups = {}
         for k in keys:
             pref = k.split("_")[0]
             groups.setdefault(pref, []).append(k)
-
-        logger.info("\n================= 📌 按前缀分组 =================")
-        for pref, evts in groups.items():
-            logger.info(f"{pref} → {evts}")
-
-    # ======================================================================
-    # 方式 2：不分 prefix，所有事件放一起
-    # ======================================================================
     else:
         groups = {"ALL": list(keys)}
-        logger.info("\n================= 📌 不按前缀分组（全局合并） =================")
-        logger.info(groups["ALL"])
 
     clusters_all = []
 
-    # ======================================================================
-    # 根据每个 group 单独做连通分量合并
-    # ======================================================================
+    # 2. 处理每个分组
     for pref, evts in groups.items():
-        logger.info(f"\n================= 🔧 处理组：{pref} =================")
+        log(f"\n================= 🔧 处理组：{pref} =================")
+        
+        n_evts = len(evts)
+        if n_evts == 0:
+            continue
+        if n_evts == 1:
+            clusters_all.append(evts)
+            continue
 
-        # key → index
-        idx_map = {k: keys.index(k) for k in evts}
-
-        # 初始化图
-        graph = {k: set() for k in evts}
-
-        # 构建相似度边
-        for i in range(len(evts)):
-            for j in range(i + 1, len(evts)):
+        # 建立 key 到 全局 index 的映射，方便查 sim_new 矩阵
+        key_to_global_idx = {k: keys.index(k) for k in evts}
+        
+        # --- 核心修改：不再构建无向图直接DFS，而是提取边并排序 ---
+        
+        # 2.1 收集所有潜在的边 (sim >= threshold)
+        edges = []
+        for i in range(n_evts):
+            for j in range(i + 1, n_evts):
                 k1, k2 = evts[i], evts[j]
-                idx1, idx2 = idx_map[k1], idx_map[k2]
+                idx1, idx2 = key_to_global_idx[k1], key_to_global_idx[k2]
                 sim = sim_new[idx1, idx2]
-
-                logger.info(f"  Pair {k1} - {k2}, sim = {sim:.4f}")
-
+                
                 if sim >= threshold:
-                    graph[k1].add(k2)
-                    graph[k2].add(k1)
-                    logger.info(f"    ✔ 合并边：{k1} ↔ {k2}")
-                else:
-                    logger.info(f"    ✘ 不合并")
+                    edges.append({
+                        'k1': k1, 'k2': k2, 
+                        'idx1': idx1, 'idx2': idx2,
+                        'sim': sim
+                    })
+        
+        # 2.2 按相似度从高到低排序 (贪心策略：先合并最像的)
+        edges.sort(key=lambda x: x['sim'], reverse=True)
+        log(f"  筛选出 {len(edges)} 条候选边 (sim >= {threshold})，已按降序排列")
 
-        # DFS 查找连通分量
-        visited = set()
-
+        # 2.3 初始化簇：开始时每个人都是一个独立的簇
+        # 结构：clusters_map = { 'event_key': set(['event_key', ...]) }
+        # 每个 key 指向它所属的那个集合对象
+        current_clusters = {} 
         for k in evts:
-            if k in visited:
+            current_clusters[k] = {k} # 初始集合只包含自己
+
+        # 2.4 遍历边，尝试合并
+        for edge in edges:
+            k1, k2 = edge['k1'], edge['k2']
+            
+            set1 = current_clusters[k1]
+            set2 = current_clusters[k2]
+
+            # 如果已经是同一个簇，跳过
+            if set1 is set2:
                 continue
 
-            cluster = []
-            stack = [k]
-            visited.add(k)
+            # === 🛡️ 兜底保障机制 (Safeguard) ===
+            # 在合并 set1 和 set2 之前，检查它们是否“真的”可以融合
+            # 策略：Complete Linkage (全链接) 的变体
+            # 检查 set1 中的每个元素与 set2 中的每个元素的相似度
+            # 只要有一对相似度低于 safeguard，就拒绝合并（或者是计算平均值）
+            
+            can_merge = True
+            min_pair_sim = 1.0
+            
+            for m1 in set1:
+                for m2 in set2:
+                    # 查全局矩阵
+                    i1 = key_to_global_idx[m1]
+                    i2 = key_to_global_idx[m2]
+                    s = sim_new[i1, i2]
+                    
+                    if s < min_pair_sim:
+                        min_pair_sim = s
+                    
+                    # 如果发现任何一对极其不像，直接因“这门亲事我反对”而终止
+                    if s < safeguard:
+                        can_merge = False
+                        log(f"    🚫 拒绝合并 [{k1}...] 和 [{k2}...]，因为 {m1} 和 {m2} 相似度只有 {s:.4f} (< {safeguard})")
+                        break
+                if not can_merge:
+                    break
+            
+            if can_merge:
+                # 执行合并
+                log(f"    ✔ 合并: {list(set1)} + {list(set2)} (边: {k1}-{k2}={edge['sim']:.4f}, 最差互连={min_pair_sim:.4f})")
+                
+                # 将 set2 的元素全部加到 set1
+                set1.update(set2)
+                
+                # 更新指针：让 set2 中所有元素的指针都指向 set1
+                for node in set2:
+                    current_clusters[node] = set1
+            else:
+                # 虽然 k1 和 k2 很像，但它们的家族如果不合，就不合并
+                pass
 
-            while stack:
-                u = stack.pop()
-                cluster.append(u)
-                for v in graph[u]:
-                    if v not in visited:
-                        visited.add(v)
-                        stack.append(v)
+        # 2.5 提取最终结果 (去重)
+        unique_sets = []
+        seen_ids = set()
+        for k in evts:
+            cluster_obj = current_clusters[k]
+            if id(cluster_obj) not in seen_ids:
+                unique_sets.append(sorted(list(cluster_obj)))
+                seen_ids.add(id(cluster_obj))
+        
+        clusters_all.extend(unique_sets)
+        for c in unique_sets:
+            log(f"  → 得到 Cluster: {c}")
 
-            clusters_all.append(sorted(cluster))
-            logger.info(f"  → 得到 cluster: {sorted(cluster)}")
-
-    logger.info("\n================= 🎉 最终事件簇 =================")
-    logger.info(clusters_all)
+    log("\n================= 🎉 最终事件簇 =================")
+    log(clusters_all)
 
     return clusters_all
 
@@ -944,7 +991,7 @@ def EMR(result_root, vid_name, version, mem_path, threshold = 0.9, folder=None):
 
     # ======== 7. 根据 threshold 删除事件（不再使用 pairs） ========
 
-    clusters = merge_events_by_threshold(vid_name, keys, sim_new, threshold=0.85, group_by_prefix=group_by_prefix)
+    clusters = merge_events_strict(vid_name, keys, sim_new, threshold=0.85, group_by_prefix=group_by_prefix)
     print(clusters)
     merged_json = build_merged_event_json(clusters, res)
 
