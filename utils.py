@@ -359,134 +359,6 @@ def compute_final_value(pred2, real_pred):
 
 
 
-def evaluate_vad_results(benchmark, version="v13"):
-    """
-    Refactored Logic:
-    1. 统一配置列名映射，消除重复代码。
-    2. 简化数据对齐逻辑。
-    3. 循环计算 Metrics。
-    """
-    
-    # 1. 配置路径与常量
-    only_version = version.split("_")[-1]
-    base_dir = "/data1/yhc/dataset/shanghaitech/selfmodify/result"
-    root = os.path.join(base_dir, benchmark)
-    stgnf_path = "/data0/data/yhc/new_folder/selfmodify/stg_nf.csv"
-    run_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    print(f"🔍 [Start] Scanning: {root}")
-    
-    # 2. 预加载原始 Benchmark 数据 (只加载一次)
-    original_data_map = {}
-    if benchmark == 'stgnf' and os.path.exists(stgnf_path):
-        print("📖 Loading STG-NF original scores...")
-        stg_df = pd.read_csv(stgnf_path)[["frame", "norm_score"]]
-        # 优化：建立 folder -> df 的映射，避免在循环里反复 filter
-        stg_df['folder'] = stg_df['frame'].apply(lambda x: x.split('/')[0] if '/' in x else x)
-        original_data_map = {k: v.sort_values("frame").reset_index(drop=True) for k, v in stg_df.groupby("folder")}
-
-    all_dfs = []
-    auc_records = []
-
-    # 定义需要计算的指标组 (Metric Name : Column Name)
-    # 以后如果要加新指标，直接在这里加一行即可
-    metric_config = {
-        "auc_base_smooth": "real_pred_smooth",
-        "auc_pred_smooth": "pred_smooth",
-        "auc_final_smooth": "final_pred_smooth"
-    }
-
-    # 3. 遍历视频文件夹
-    for folder in sorted(os.listdir(root)):
-        csv_path = os.path.join(root, folder, version, f"detailed_emr_results_{only_version}.csv")
-        if not os.path.isfile(csv_path):
-            continue
-
-        try:
-            df = pd.read_csv(csv_path)
-            
-            # --- 核心逻辑 A: 获取 Baseline (real_pred) ---
-            # 默认为当前预测值 (Fallback)
-            base_scores = df["pred"].astype(float) 
-            
-            if benchmark == 'stgnf' and folder in original_data_map:
-                matched = original_data_map[folder]
-                if len(matched) == len(df):
-                    base_scores = matched["norm_score"].astype(float)
-                elif len(matched) == len(df) - 1:
-                    # 补齐逻辑：前面补一个0
-                    padded = [0.0] + matched["norm_score"].tolist()
-                    base_scores = pd.Series(padded)
-                else:
-                    print(f"⚠️ Length mismatch {folder}: Orig={len(matched)}, Cur={len(df)} -> Fallback to pred")
-            
-            df["real_pred"] = base_scores
-
-            # --- 核心逻辑 B: 计算融合分 ---
-            # 假设 compute_final_value 已定义
-            df["final_pred"] = df.apply(lambda r: compute_final_value(r["pred2"], r["real_pred"]), axis=1)
-
-            # --- 核心逻辑 C: 批量平滑 ---
-            # 定义：原始列 -> 平滑后列名
-            smooth_map = {
-                "real_pred": "real_pred_smooth",
-                "pred2": "pred_smooth",
-                "final_pred": "final_pred_smooth"
-            }
-            for src_col, target_col in smooth_map.items():
-                df[target_col] = df[src_col].ewm(span=10, adjust=True).mean()
-
-            df["vid_name"] = folder
-            all_dfs.append(df)
-
-            # --- 核心逻辑 D: 计算单视频 AUC ---
-            if len(df["label"].unique()) >= 2:
-                record = {"vid_name": folder}
-                for metric, col in metric_config.items():
-                    record[metric] = roc_auc_score(df["label"], df[col])
-                
-                # 打印日志 (可选：只打印 Final 简化屏幕输出)
-                print(f"🎯 {folder}: Base={record['auc_base_smooth']:.4f} | Final={record['auc_final_smooth']:.4f}")
-                auc_records.append(record)
-            else:
-                print(f"⚠️ {folder}: Labels valid? No.")
-
-        except Exception as e:
-            print(f"❌ Error processing {folder}: {e}")
-
-    # 4. 合并与全局计算
-    if not all_dfs:
-        print("⚠️ No results found.")
-        return None, None
-
-    final_df = pd.concat(all_dfs, ignore_index=True)
-    
-    # 保存合并详情
-    final_df.to_csv(os.path.join(root, f"all_detailed_emr_results_{version}.csv"), index=False)
-
-    # --- 全局 AUC 计算 (循环处理) ---
-    print("\n📊 ===== Global AUC Summary =====")
-    if {"label"}.issubset(final_df.columns):
-        for metric, col in metric_config.items():
-            if col in final_df.columns:
-                score = roc_auc_score(final_df["label"], final_df[col])
-                print(f"🌟 Overall {metric}: {score:.4f}")
-    
-    # 5. 保存分视频 AUC 结果
-    auc_df = pd.DataFrame(auc_records)
-    if not auc_df.empty:
-        auc_df["timestamp"] = run_time
-        # 自动排序列：vid_name + 指标列 + timestamp
-        cols = ["vid_name"] + list(metric_config.keys()) + ["timestamp"]
-        # 防止某些列计算失败导致不存在
-        cols = [c for c in cols if c in auc_df.columns]
-        
-        save_path = os.path.join(root, f"per_video_auc_{version}.csv")
-        auc_df[cols].to_csv(save_path, index=False)
-        print(f"\n✅ Per-video AUC saved: {save_path}")
-
-    return final_df, auc_df
-
 def process_unknown(memory,method='freq'):
     # 1. 收集所有动作，并排除 unknown
     action_list = sorted({
@@ -503,3 +375,187 @@ def process_unknown(memory,method='freq'):
             elif method == 'all':
                 item['action'] = ['skateboard', 'running', 'bicycle', 'car']
     return memory
+
+import os
+import pandas as pd
+import numpy as np
+from datetime import datetime
+from sklearn.metrics import roc_auc_score
+
+def evaluate_vad_results(benchmark, version="v13", smooth_base=False):
+    """
+    Refactored Logic V2:
+    1. 【核心】强制使用 STG-NF 文件的 GT 和 Score 作为标准 (Source of Truth)。
+    2. 忽略子文件夹 CSV 中的 label/gt 列。
+    3. 自动对齐长度 (Handle length mismatch)。
+    """
+    
+    # --- 1. 配置与路径 ---
+    only_version = version.split("_")[-1]
+    base_dir = "/data1/yhc/dataset/shanghaitech/selfmodify/result"
+    root = os.path.join(base_dir, benchmark)
+    stgnf_path = "/data0/data/yhc/new_folder/selfmodify/stg_nf_final_sampled.csv"
+    run_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    print(f"🔍 [Start] Scanning: {root} | Smooth Base: {smooth_base}")
+
+    # --- 2. 加载标准答案 (Master GT Source) ---
+    if not os.path.exists(stgnf_path):
+        print(f"❌ Critical Error: STG-NF file not found at {stgnf_path}")
+        return None, None
+
+    print("📖 Loading Master GT & Base Scores from STG-NF...")
+    master_df = pd.read_csv(stgnf_path)
+    
+    # 提取 folder 名 (假设 frame 格式为 "folder/img_xxx.jpg")
+    master_df['folder'] = master_df['frame'].apply(lambda x: x[:7])
+    
+    # 检查原始 STG-NF 的 AUC (Debug 用)
+    if 'gt' in master_df.columns and 'score' in master_df.columns:
+        raw_global_auc = roc_auc_score(master_df['gt'], master_df['score'])
+        print(f"🌟 [DEBUG] STG-NF Original Global AUC: {raw_global_auc:.5f}")
+    
+    # 将标准数据转为字典映射: folder -> DataFrame (按帧排序)
+    # 只保留需要的列：gt (标签), score (原始分), frame (用于对齐)
+    gt_map = {
+        folder: grp.sort_values("frame").reset_index(drop=True)[["gt", "score"]] 
+        for folder, grp in master_df.groupby("folder")
+    }
+
+    # --- 3. 准备容器与配置 ---
+    all_dfs = []
+    auc_records = []
+    
+    # 定义列名映射
+    base_col = "base_score_smooth" if smooth_base else "base_score"
+    metric_config = {
+        "auc_base": base_col,
+        "auc_pred_smooth": "pred_smooth",
+        "auc_final_smooth": "final_smooth"
+    }
+
+    # --- 4. 循环处理视频 ---
+    for folder in sorted(os.listdir(root)):
+        pred_csv_path = os.path.join(root, folder, version, f"detailed_emr_new_2_results_{only_version}.csv")
+        
+        # 跳过文件不存在或不在标准库中的文件夹
+        if not os.path.isfile(pred_csv_path): 
+            continue
+        if folder not in gt_map:
+            print(f"⚠️ Skipping {folder}: Not found in STG-NF master file.")
+            continue
+
+        try:
+            # A. 加载当前预测结果
+            cur_df = pd.read_csv(pred_csv_path)
+            
+            # B. 获取标准答案 (Master Data)
+            ref_df = gt_map[folder].copy() # 必须 copy，防止修改原字典
+            
+            # C. 长度对齐逻辑 (Critical Alignment)
+            len_ref = len(ref_df)
+            len_cur = len(cur_df)
+            
+            # 提取 pred2 (如果不叫 pred2 请修改此处)
+            if "pred2" in cur_df.columns:
+                new_pred_col = cur_df["pred2"].astype(float)
+            else:
+                new_pred_col = cur_df["pred"].astype(float) # Fallback
+
+            # 处理长度不一致 (通常差1帧)
+            if len_cur == len_ref:
+                ref_df["new_pred"] = new_pred_col
+            elif len_cur == len_ref + 1:
+                # 预测少1帧，前面补0或复制第一帧
+                padded = pd.concat([pd.Series([new_pred_col.iloc[0]]), new_pred_col], ignore_index=True)
+                ref_df["new_pred"] = padded
+            elif len_cur > len_ref:
+                 # 预测多，截断
+                ref_df["new_pred"] = new_pred_col.iloc[:len_ref].values
+            else:
+                print(f"❌ Length mismatch too large {folder}: Ref={len_ref}, Pred={len_cur}")
+                continue
+
+            # 重命名标准分，方便后续处理
+            ref_df.rename(columns={"score": "base_score"}, inplace=True)
+
+            # D. 计算融合分 (Fusion)
+            # 假设 compute_final_value 是全局函数
+            ref_df["final_score"] = ref_df.apply(
+                lambda r: compute_final_value(r["new_pred"], r["base_score"]), axis=1
+            )
+
+            # E. 批量平滑 (Smoothing)
+            smooth_cols_map = {
+                "new_pred": "pred_smooth",
+                "final_score": "final_smooth"
+            }
+            if smooth_base:
+                smooth_cols_map["base_score"] = "base_score_smooth"
+
+            for raw, smoothed in smooth_cols_map.items():
+                ref_df[smoothed] = ref_df[raw].ewm(span=10, adjust=True).mean()
+
+            # 记录 vid_name
+            ref_df["vid_name"] = folder
+            
+            # 保存处理后的 DF (包含 GT, Base, Pred, Final)
+            all_dfs.append(ref_df)
+
+            # F. 计算单视频 AUC (只用 master gt)
+            # 只有当 GT 包含 0 和 1 时才计算 AUC
+            if len(ref_df["gt"].unique()) > 1:
+                record = {"vid_name": folder}
+                for metric_name, score_col in metric_config.items():
+                    if score_col in ref_df.columns:
+                        auc_val = roc_auc_score(ref_df["gt"], ref_df[score_col])
+                        record[metric_name] = auc_val
+                    else:
+                        record[metric_name] = 0.0
+                
+                print(f"🎯 {folder}: Base={record['auc_base']:.4f} | Final={record['auc_final_smooth']:.4f}")
+                auc_records.append(record)
+            else:
+                print(f"⚠️ {folder}: GT only has one class (skip AUC)")
+
+        except Exception as e:
+            print(f"❌ Error processing {folder}: {e}")
+            import traceback
+            traceback.print_exc()
+
+    # --- 5. 汇总与全局计算 ---
+    if not all_dfs:
+        print("⚠️ No valid data processed.")
+        return None, None
+
+    # 合并所有视频的数据
+    final_df = pd.concat(all_dfs, ignore_index=True)
+    
+    # 保存详细大表
+    save_detail_path = os.path.join(root, f"all_detailed_emr_results_{version}.csv")
+    final_df.to_csv(save_detail_path, index=False)
+    print(f"\n💾 Saved detailed results to: {save_detail_path}")
+
+    # 计算全局 AUC
+    print("\n📊 ===== Global AUC Summary (based on STG-NF GT) =====")
+    if "gt" in final_df.columns:
+        for metric_name, score_col in metric_config.items():
+            if score_col in final_df.columns:
+                g_auc = roc_auc_score(final_df["gt"], final_df[score_col])
+                print(f"🌟 Global {metric_name}: {g_auc:.5f}")
+    
+    # 保存分视频 AUC
+    if auc_records:
+        auc_df = pd.DataFrame(auc_records)
+        auc_df["timestamp"] = run_time
+        
+        # 整理列顺序
+        cols = ["vid_name"] + list(metric_config.keys()) + ["timestamp"]
+        cols = [c for c in cols if c in auc_df.columns]
+        
+        save_auc_path = os.path.join(root, f"per_video_auc_{version}.csv")
+        auc_df[cols].to_csv(save_auc_path, index=False)
+        print(f"✅ Saved per-video AUC to: {save_auc_path}")
+        return final_df, auc_df
+    
+    return final_df, None

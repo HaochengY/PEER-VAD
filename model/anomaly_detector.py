@@ -288,7 +288,8 @@ class AnomalyDetector:
         return raw_score
     
     
-    def process_frame(self, frame_evidence_dir, img_name, check_type, state: TrackState, grounding_prompt, check_optical):
+    def process_frame(self, frame_evidence_dir, img_name, check_type, state: TrackState, 
+                      grounding_prompt, check_optical, check_yolo):
         """
         主入口：
         支持多重检测逻辑（例如：先查 Segway，没查到再查 Posture）
@@ -311,7 +312,12 @@ class AnomalyDetector:
             optical_evidence_list = [item for item in optical_tmp if 'optical' in item]
             self.logger.info(f"[{check_type}] Added {len(optical_evidence_list)} optical crops.")
             evidence_list += optical_evidence_list
-
+        
+        if check_yolo:
+            yolo_tmp = sorted(glob.glob(os.path.join(frame_evidence_dir, f"{img_name}_*.jpg")))
+            yolo_evidence_list = [item for item in yolo_tmp if 'yolo' in item]
+            self.logger.info(f"[{check_type}] Added {len(yolo_evidence_list)} YOLO crops.")
+            evidence_list += yolo_evidence_list
         # ❌ 早期返回：补充第5个返回值 (默认返回请求的 check_type)
         if not evidence_list:
             return False, state, None, 0.0, check_type

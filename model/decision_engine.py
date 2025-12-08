@@ -133,57 +133,113 @@ def check_obj_confidence_yolo(
 
 
 
-def check_car_speed(vid_name, image_path, speed_dict, action='car'):
+import os
+
+# 假设 save_bbox_crop 和 get_logger 已经在外部定义或引入
+# from your_module import save_bbox_crop, get_logger
+
+def check_car_speed(vid_name, CROP_DIR, image_path, speed_dict, action='car', original_image_path=None):
     """
-    检查车辆是否静止。
+    检查车辆是否静止，并在检测到移动（异常）时裁剪图片。
+    
+    Args:
+        vid_name: 视频名称
+        CROP_DIR: 裁剪保存根目录
+        image_path: 字典中的 key 对应的图片名或路径 (例如 "089.jpg" 或 full path)
+        speed_dict: 速度字典
+        action: 'car' 或 'bicycle'
+        original_image_path: 用于裁剪的原始大图路径
+        
     Returns:
-        True: 静止 (Safe/Normal)
-        False: 移动 (Anomaly) 或 未知
+        is_stationary (bool): True 表示静止(安全), False 表示移动(异常)
+        car_speed (float): 速度 Z-score
+        save_path (str): 裁剪图片的路径 (如果是静止或未裁剪则为 None)
     """
     logger = get_logger(vid_name)
     
     # 阈值设置：自行车阈值低一点，汽车高一点
     ts = 0.0 if action == 'bicycle' else 0.5
     
-    # 1. 健壮的文件名获取方式
-    # 无论 image_path 是 "/a/b/c.jpg" 还是 "c.jpg"，都能拿到 "c.jpg"
-    filename = os.path.basename(image_path)
-    filename = f"{vid_name}_{filename}"
-    # 2. 获取该帧数据
-    frame_data = speed_dict.get(filename, {})
+    # 1. 准备文件名和 Frame Name
+    # image_path 可能是 "/path/to/089.jpg"，我们需要 "089.jpg" 和 "089"
+    basename = os.path.basename(image_path)
+    frame_name = basename.split('.')[0] # 用于生成保存文件名，如 "089"
     
-    # 3. 检查所有车辆类型的最大速度
-    # 为什么查所有？因为 YOLO 认为它是 car，但光流字典里可能标记为 truck，取最大值最保险
-    vehicle_types = [action]
+    # 构造查询字典的 Key (需与字典生成逻辑一致)
+    dict_key = f"{vid_name}_{basename}"
+    
+    # 2. 获取该帧数据
+    frame_data = speed_dict.get(dict_key, {})
+    
+    # 3. 检查所有车辆类型，找出最大速度及其对应的 BBox
+    vehicle_types = [action] # 如果需要兼容 truck 等，可以在这里扩展 list
     
     max_zscore = -999.0
+    best_bbox = None
     found_any = False
 
     for v_type in vehicle_types:
         if v_type in frame_data:
-            z = frame_data[v_type].get('zscore', 0.0)
-            if z > max_zscore:
+            z = frame_data[v_type].get('zscore', None)
+            bbox = frame_data[v_type].get('bbox', None)
+            
+            # 记录最大速度和对应的 bbox
+            if z is not None and z > max_zscore:
                 max_zscore = z
+                best_bbox = bbox
                 found_any = True
     
-    # 如果字典里压根没这帧数据，或者没车的数据
+    # 4. 数据判定逻辑
+    save_path = None
+    
+    # 情况 A: 字典里没数据 -> 默认为静止 (0.0)
     if not found_any:
-        # 策略：没数据 -> 默认它是静止的？还是默认它是动的？
-        # 通常为了减少误报异常，没速度数据倾向于认为是检测失误或静止
-        # 但为了安全（不漏报），你之前的逻辑是 car_speed = 0.0 (静止)
         car_speed = 0.0 
-        logger.debug(f"[Speed] 未找到 {filename} 的速度数据，默认为 0.0")
+        logger.debug(f"[Speed] 未找到 {dict_key} 的速度数据，默认为 0.0")
+        return True, car_speed, None
+
+    # 情况 B: 有数据
     else:
         car_speed = max_zscore
+        
+        # 判定是否静止
+        is_stationary = car_speed < ts
+        
+        if is_stationary:
+            # 🔵 静止 (Safe) -> 不裁剪
+            logger.info(f"[Car Speed] {action} 速度 {car_speed:.4f} < {ts} -> 🔵 静止")
+            return True, car_speed, None
+        else:
+            # 🔴 移动 (Anomaly) -> 执行裁剪逻辑
+            logger.info(f"[Car Speed] {action} 速度 {car_speed:.4f} >= {ts} -> 🔴 移动 (异常)")
+            
+            if CROP_DIR and best_bbox is not None:
+                try:
+                    save_dir = os.path.join(CROP_DIR, "cache")
+                    os.makedirs(save_dir, exist_ok=True)
+                    
+                    # 构造保存路径
+                    save_filename = f"{frame_name}_optical_{action}.jpg"
+                    current_save_path = os.path.join(save_dir, save_filename)
+                    
+                    # 路径回退逻辑
+                    if not original_image_path:
+                        # ⚠️ 建议根据实际环境配置，避免硬编码
+                        # 这里为了兼容你的旧代码逻辑保留
+                        original_image_path = f"/data1/yhc/dataset/shanghaitech/testing/frames/{vid_name}/{basename}"
+                    
+                    if os.path.exists(original_image_path):
+                        # 调用外部裁剪函数
+                        save_bbox_crop(original_image_path, best_bbox, label=action, save_path=current_save_path)
+                        logger.info(f"⚡ 异常车辆裁剪已保存: {current_save_path}")
+                        save_path = current_save_path
+                    else:
+                        logger.warning(f"原始图片不存在，无法裁剪: {original_image_path}")
+                        
+                except Exception as e:
+                    logger.error(f"裁剪车辆图片失败: {e}")
 
-    # 4. 判定
-    if car_speed < ts:
-        logger.info(f"[Car Speed] {action} 速度 Z-score {car_speed:.4f} < {ts} -> 🔵 静止 (忽略)")
-        return True, car_speed # 静止
-    else:
-        logger.info(f"[Car Speed] {action} 速度 Z-score {car_speed:.4f} >= {ts} -> 🔴 移动 (异常)")
-        return False, car_speed # 移动
-
+            return False, car_speed, save_path
 
 
 
@@ -264,8 +320,12 @@ def run_expert_yolo(action, prev_path, detector, VID_NAME, CROP_DIR, logger, sco
 # --- 专家 B: VQA/Grounding (语义理解) ---
 def run_expert_vqa(action, prev_path, frame_name, appearance, detector, state, VID_NAME, CROP_DIR, STATS, logger, scores):
     check_optical = False
+    check_yolo = False
+
     if scores.speed_val > 0 and scores.evidence and 'optical' in scores.evidence:
         check_optical = True
+    if scores.yolo_conf > 0.3 and action == 'skateboard':
+        check_yolo = True
 
 
     try:
@@ -294,7 +354,7 @@ def run_expert_vqa(action, prev_path, frame_name, appearance, detector, state, V
             # 3. 识别
             found, _, new_ev_list, score, detected_type = detector.process_frame(
                 frame_evidence_dir=frame_evidence_dir, img_name=frame_name,
-                check_type=check_type, state=state, grounding_prompt=grounding_prompt, check_optical=check_optical
+                check_type=check_type, state=state, grounding_prompt=grounding_prompt, check_optical=check_optical, check_yolo=check_yolo
             )
             if score > max_vqa_score:
                 max_vqa_score = score
@@ -315,13 +375,14 @@ def run_expert_vqa(action, prev_path, frame_name, appearance, detector, state, V
 # --- 专家 C: Physics (速度与静止) ---
 def run_expert_physics(action, prev_path, frame_name, detector, VID_NAME, CROP_DIR, logger, scores):
     # 车辆查静止
-    if action in ["car", "truck", "motorcycle", "bicycle"]:
+    if action in ["vehicle", "car", "truck", "motorcycle", "bicycle"]:
         action = 'bicycle' if action == 'bicycle' else 'vehicle'
-        is_static, speed_val = check_car_speed(VID_NAME, prev_path, detector.speed_dict, action)
+        is_static, speed_val, speed_car_ev = check_car_speed(VID_NAME, CROP_DIR, prev_path, detector.speed_dict, action)
         scores.is_static = is_static
         if is_static:
             logger.info(f"[Physics] {action} is STATIC.")
         scores.speed_val = float(speed_val)
+        scores.evidence = speed_car_ev
 
     # 人查速度
     elif action in ["segway", "posture", "running", "fighting", "jumping"]:

@@ -115,20 +115,25 @@ def eval_frame_for_action(
     # ====================================================
     if action in ["skateboard"]:
         try:
+            run_expert_yolo(action, prev_path, detector, 
+                            VID_NAME, CROP_DIR, logger, scores)
+        except:
+            logger.warning(f"[YOLO] Detection failed in vehicle: {e}")
+        try:
             run_expert_vqa(action, prev_path, frame_name, appearance, 
                            detector, state, 
                            VID_NAME, CROP_DIR, STATS, logger, scores)
-            if scores.vqa_conf > 0.7:
-                is_anomaly = True
-                reason = f"🚨 [VQA] Skateboard detected with high confidence {scores.vqa_conf}"
-            else:
-                run_expert_yolo(action, prev_path, detector, 
-                        VID_NAME, CROP_DIR, logger, scores)
-                if scores.yolo_conf > 0.3:
-                    is_anomaly = True
-                    reason = f"🚨 [YOLO] Skateboard detected with high confidence {scores.yolo_conf}"
         except Exception as e:
             logger.warning(f"[VQA] Detection failed in skateboard: {e}")
+
+        if scores.vqa_conf > 0.7:
+            is_anomaly = True
+            reason = f"🚨 [VQA] Skateboard detected with high confidence {scores.vqa_conf}"
+        # else:
+        #     if scores.yolo_conf > 0.3:
+        #         is_anomaly = True
+        #         reason = f"🚨 [YOLO] Skateboard detected with high confidence {scores.yolo_conf}"
+
 
 
     elif action in ["cart"]:
@@ -142,7 +147,7 @@ def eval_frame_for_action(
             is_anomaly = True
             reason = f"🚨 [VQA] Cart detected with high confidence {scores.vqa_conf}"
 
-    elif action in ["car", "motorcycle"]:
+    elif action in ["vehicle", "car", "motorcycle"]:
         try:
             run_expert_yolo(action, prev_path, detector, 
                             VID_NAME, CROP_DIR, logger, scores)
@@ -185,13 +190,13 @@ def eval_frame_for_action(
         try:
             run_expert_yolo(action, prev_path, detector, 
                             VID_NAME, CROP_DIR, logger, scores)
-        except:
+        except Exception as e:
             logger.warning(f"[YOLO] Detection failed in vehicle: {e}")
 
         try:
             run_expert_physics(action, prev_path, frame_name, detector, 
                                VID_NAME, CROP_DIR, logger, scores)
-        except:
+        except Exception as e:
             logger.warning(f"[Physics] Detection failed in vehicle: {e}")
 
         try:
@@ -425,6 +430,7 @@ def rollback_for_action(
                 except: pass
 
                 # --- B. 调用 Upload (核心) ---
+
                 actual_key, stop_flag, _, status = memory_manager.upload(
                     img_name=temp_path,
                     evidence_path=evidence,

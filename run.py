@@ -16,6 +16,8 @@ from model.track_state import TrackState
 
 from model.logic_flow import rollback_for_action, normalize_action 
 from logger import setup_logger
+
+
 from utils import evaluate_vad_results, process_unknown
 from emr import EMR
 # 假设 evaluate_video 还在 utils 或原始文件中
@@ -25,7 +27,7 @@ from ultralytics import YOLO
 CONFIG = {
     "benchmark": 'stgnf',
     "version_suffix": 'v8',
-    "clean_mode": 'emr',
+    "clean_mode": 'emr_new_2',
     "model_path": "/data0/data/yhc/paper_fuxian/AnomalyRuler/get_data/Qwen2-VL-7B",
     "yolo_path": "/data0/data/yhc/new_folder/methods/RAFT/yolov10l.pt",
     "base_data_dir": "/data1/yhc/dataset/shanghaitech",
@@ -82,7 +84,7 @@ if __name__ == "__main__":
         # 调试过滤器
         # if VID_NAME not in ["03_0059"]: 
         #     continue
-        debug_emr = False
+        debug_emr = True
         if debug_emr:
             resume = True
             mmg = False
@@ -94,10 +96,7 @@ if __name__ == "__main__":
             print(f"⏭️ {VID_NAME} existed, skipping.")
             continue 
 
-            if debug_emr:
-                pass
-            else:
-                pass
+
 
         try:
             # --- A. 环境初始化 ---
@@ -214,7 +213,7 @@ if __name__ == "__main__":
                         )
 
             # --- E. EMR 流程 (Evolutionary Memory Refinement) ---
-            if CONFIG["clean_mode"] == 'emr':
+            if True:
                 logger.info("🧹 Starting EMR Cleaning...")
                 # EMR 函数现在只需要路径，逻辑保持独立
                 EMR(result_root=f"{CONFIG['result_root']}/{benchmark}",
@@ -238,6 +237,15 @@ if __name__ == "__main__":
                 version=CONFIG["version_suffix"], # 取 v6
                 mode=CONFIG["clean_mode"]         # 取 emr
             )
+
+            _, _ , auc_new_final = evaluate_video(
+                config=CONFIG,                  # 传入整个配置字典
+                vid_name=VID_NAME,
+                duration=duration,
+                STATS=STATS,
+                version=CONFIG["version_suffix"], # 取 v6
+                mode='emr_new_2'        # 取 emr
+            )
                         
             # 计算提升率
             imp_val = (auc_final - auc_base) / auc_base if auc_base > 1e-6 else 0.0
@@ -248,6 +256,8 @@ if __name__ == "__main__":
                 f"auc_base({benchmark})": auc_base,
                 "auc_OurModel(original)": auc_model,
                 "auc_OurModel(Processed)": auc_final,
+                "auc_OurModel(Processed)(NEW EMR)": auc_new_final,
+
                 "Improved": f"{imp_val * 100:.4f}%",
                 "Generated_time": datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             }

@@ -634,6 +634,181 @@ def clean_merged_events(merged_json, vid_name=None, clean_len=3):
         log(f"{key}  共 {len(cleaned_json[key]['period'])} 帧")
 
     return cleaned_json
+
+
+import os
+
+def clean_merged_events_continuity(merged_json, vid_name=None, clean_len=3):
+    """
+    输入：
+        merged_json : { event_key : {"period": [...] } }
+    
+    返回：
+        cleaned_json ：过滤后的 json
+        
+    核心逻辑变更为：基于【最大连续长度】筛选主异常，而非总帧数。
+    """
+
+    # --- 0. 辅助设置 ---
+    # 模拟 logger (如果外部没有传入 get_logger，这里简单 print)
+    logger = None
+    if vid_name is not None:
+        try:
+            # 假设外部有这个函数，如果没有则忽略
+            logger = get_logger(vid_name)
+        except:
+            pass
+
+    def log(msg):
+        if logger:
+            logger.info(msg)
+        else:
+            print(msg)
+
+    # 辅助函数：从路径提取帧号
+    def get_frame_idx(path):
+        try:
+            # 假设路径格式为 .../0123.jpg 或 .../0123_obj.jpg
+            filename = os.path.basename(path)
+            frame_str = filename.split('.')[0].split('_')[0]
+            return int(frame_str)
+        except:
+            return -1
+
+    # 辅助函数：计算一组帧号中的最大连续长度
+    def calculate_max_continuous_span(frame_list, tolerance=5):
+        if not frame_list:
+            return 0
+        
+        # 去重并排序
+        sorted_frames = sorted(list(set(frame_list)))
+        if not sorted_frames:
+            return 0
+
+        max_span = 0
+        current_span = 0
+        
+        # 遍历计算连续性
+        for i in range(len(sorted_frames)):
+            if i == 0:
+                # 第一帧本身算长度 1
+                current_span = 1 
+                continue
+            
+            diff = sorted_frames[i] - sorted_frames[i-1]
+            
+            # 如果帧号间隔在容忍度内，视为连续
+            if diff <= tolerance:
+                current_span += diff 
+            else:
+                # 断开了，结算上一段，重置
+                max_span = max(max_span, current_span)
+                current_span = 1
+        
+        # 结算最后一段
+        max_span = max(max_span, current_span)
+        return max_span
+
+    log("============== 🧹 开始事件过滤 (连续性优先版) ==============")
+    log(f"输入事件数量：{len(merged_json)}")
+
+    # ============================================================
+    # 1. 删除过短的单个事件 (Basic Filter)
+    # ============================================================
+    short_events = []
+    valid_events = {}
+
+    for key, info in merged_json.items():
+        period = info["period"]
+        if len(period) > clean_len:
+            valid_events[key] = info
+        else:
+            short_events.append(key)
+
+    log("\n—— ❌ 删除长度 ≤ {} 的碎片事件 ——".format(clean_len))
+    log(short_events if short_events else "无")
+
+    if not valid_events:
+        log("⚠️ 所有事件都太短，返回空。")
+        return {}
+
+    # ============================================================
+    # 2. 统计每个前缀的【最大连续长度】 (核心修改)
+    # ============================================================
+    # 结构: { "car": [所有car相关事件的帧号], "running": [所有running相关事件的帧号] }
+    prefix_all_frames = {}
+
+    # 2.1 收集所有帧号
+    for key, info in valid_events.items():
+        pref = key.split("_")[0]
+        if pref not in prefix_all_frames:
+            prefix_all_frames[pref] = []
+        
+        # 提取当前事件的所有帧号
+        frames = [get_frame_idx(p) for p in info["period"]]
+        prefix_all_frames[pref].extend(frames)
+
+    # 2.2 计算连续性得分
+    prefix_scores = {}
+    log("\n—— 📊 各前缀连续性评分 (Max Continuous Span) ——")
+    
+#    定义总长度的权重系数 (建议 0.1 ~ 0.5 之间)
+    # 0.2 意味着：每多出现 5 帧散乱的帧，相当于 1 帧连续帧的权重
+    length_weight = 0.2 
+
+    for pref, frames in prefix_all_frames.items():
+        # 1. 基础分：最大连续跨度 (核心特征)
+        # tolerance=2 表示容忍中间断开2帧
+        max_span = calculate_max_continuous_span(frames, tolerance=2)
+        
+        # 2. 辅助分：总帧数 (总量特征)
+        total_count = len(frames)
+        
+        # 3. 加权融合
+        # 公式：Score = Max_Span + (Total_Count * Weight)
+        final_score = max_span + (total_count * length_weight)
+        
+        prefix_scores[pref] = final_score
+        
+        log(f"  - {pref}: 最终分 {final_score:.1f} = 连续 {max_span} + 补偿 {total_count}x{length_weight}")
+    # ============================================================
+    # 3. 选出主异常并过滤
+    # ============================================================
+    if not prefix_scores:
+        return {}
+
+    # 找出分数最高的前缀
+    dominant_prefix = max(prefix_scores, key=prefix_scores.get)
+    max_score = prefix_scores[dominant_prefix]
+
+    log(f"\n🎯 选出主异常前缀：【{dominant_prefix}】 (得分: {max_score})")
+
+    # 只保留该前缀的事件
+    cleaned_json = {
+        key: info
+        for key, info in valid_events.items()
+        if key.startswith(dominant_prefix)
+    }
+
+    removed_other_prefix = [
+        key for key in valid_events
+        if not key.startswith(dominant_prefix)
+    ]
+
+    log("\n—— ❌ 删除非主异常事件 ——")
+    log(removed_other_prefix if removed_other_prefix else "无")
+
+    # ============================================================
+    # 4. 最终输出
+    # ============================================================
+    log("\n============== ✅ 最终保留事件 ==============")
+    for key in cleaned_json:
+        log(f"{key}  共 {len(cleaned_json[key]['period'])} 帧")
+
+    return cleaned_json
+
+
+
 def filter_short(evidence_map, group_by_prefix=True, clean_len=3):
     """
     过滤掉 evidence 数量 ≤ 3 的事件。
@@ -776,6 +951,10 @@ def EMR(result_root, vid_name, version, mem_path, threshold = 0.9, folder=None):
     # json.dump(merged_json, open("merged_events.json","w"), indent=2)
     cleaned_json = clean_merged_events(merged_json, vid_name, clean_len=3)
     json.dump(cleaned_json, open(f"{folder}/emr_memory_{vid_name}_{version}.json","w"), indent=2)
+
+
+    new_cleaned_json = clean_merged_events_continuity(merged_json, vid_name, clean_len=3)
+    json.dump(new_cleaned_json, open(f"{folder}/emr_new_2_memory_{vid_name}_{version}.json","w"), indent=2)
 
     # with open(f'{folder}/real_test_{version}.json', "w") as f:
     #     json.dump(
