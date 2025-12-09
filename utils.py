@@ -375,6 +375,38 @@ def process_unknown(memory,method='freq'):
             elif method == 'all':
                 item['action'] = ['skateboard', 'running', 'bicycle', 'car']
     return memory
+from sklearn.metrics import roc_auc_score
+import numpy as np
+import pandas as pd
+
+def safe_auc(df, label_col, score_col, pos_label=1):
+    """
+    计算 AUC，自动过滤 NaN，并保证 label 与 score 对齐。
+    df: DataFrame
+    label_col: 标签列名
+    score_col: 分数列名
+    pos_label: 正类（默认=1）
+    """
+
+    # 过滤掉 NaN
+    sub = df[[label_col, score_col]].dropna()
+
+    if sub.empty:
+        print(f"[WARN] {score_col} 列无有效数据！返回 NaN")
+        return np.nan
+
+    labels = sub[label_col].values
+    scores = sub[score_col].values
+
+    try:
+        auc = roc_auc_score(labels, scores)
+    except ValueError:
+        # 当 label 只有一种类别时会报错
+        print(f"[WARN] {score_col} 的标签不够（只包含一种类别），返回 NaN")
+        return np.nan
+
+    return auc
+
 
 import os
 import pandas as pd
@@ -382,7 +414,7 @@ import numpy as np
 from datetime import datetime
 from sklearn.metrics import roc_auc_score
 
-def evaluate_vad_results(benchmark, version="v13", smooth_base=False):
+def evaluate_vad_results(benchmark, version="v13"):
     """
     Refactored Logic V2:
     1. 【核心】强制使用 STG-NF 文件的 GT 和 Score 作为标准 (Source of Truth)。
@@ -394,31 +426,33 @@ def evaluate_vad_results(benchmark, version="v13", smooth_base=False):
     only_version = version.split("_")[-1]
     base_dir = "/data1/yhc/dataset/shanghaitech/selfmodify/result"
     root = os.path.join(base_dir, benchmark)
-    stgnf_path = "/data0/data/yhc/new_folder/selfmodify/stg_nf_final_sampled.csv"
+    sota_path = "/data0/data/yhc/SOTAs/merged_sota.csv"
     run_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    print(f"🔍 [Start] Scanning: {root} | Smooth Base: {smooth_base}")
+    print(f"🔍 [Start] Scanning: {root} | Baseline:{benchmark}")
 
     # --- 2. 加载标准答案 (Master GT Source) ---
-    if not os.path.exists(stgnf_path):
-        print(f"❌ Critical Error: STG-NF file not found at {stgnf_path}")
+    if not os.path.exists(sota_path):
+        print(f"❌ Critical Error: sota file not found at {sota_path}")
         return None, None
 
-    print("📖 Loading Master GT & Base Scores from STG-NF...")
-    master_df = pd.read_csv(stgnf_path)
+    print("📖 Loading Master GT & Base Scores from sota_path...")
+    master_df = pd.read_csv(sota_path)
     
     # 提取 folder 名 (假设 frame 格式为 "folder/img_xxx.jpg")
     master_df['folder'] = master_df['frame'].apply(lambda x: x[:7])
     
     # 检查原始 STG-NF 的 AUC (Debug 用)
-    if 'gt' in master_df.columns and 'score' in master_df.columns:
-        raw_global_auc = roc_auc_score(master_df['gt'], master_df['score'])
-        print(f"🌟 [DEBUG] STG-NF Original Global AUC: {raw_global_auc:.5f}")
+    name_map = {"ar": "AR",
+                'stgnf':'stg_nf'}
+    if 'label' in master_df.columns and name_map[benchmark] in master_df.columns:
+        raw_global_auc = safe_auc(master_df, "label", name_map[benchmark])
+        print(f"🌟 [DEBUG] {benchmark} Original Global AUC: {raw_global_auc:.5f}")
     
     # 将标准数据转为字典映射: folder -> DataFrame (按帧排序)
     # 只保留需要的列：gt (标签), score (原始分), frame (用于对齐)
     gt_map = {
-        folder: grp.sort_values("frame").reset_index(drop=True)[["gt", "score"]] 
+        folder: grp.sort_values("frame").reset_index(drop=True)[["label", name_map[benchmark]]] 
         for folder, grp in master_df.groupby("folder")
     }
 
@@ -427,9 +461,8 @@ def evaluate_vad_results(benchmark, version="v13", smooth_base=False):
     auc_records = []
     
     # 定义列名映射
-    base_col = "base_score_smooth" if smooth_base else "base_score"
     metric_config = {
-        "auc_base": base_col,
+        "auc_base": "base_score",
         "auc_pred_smooth": "pred_smooth",
         "auc_final_smooth": "final_smooth"
     }
@@ -475,9 +508,10 @@ def evaluate_vad_results(benchmark, version="v13", smooth_base=False):
             else:
                 print(f"❌ Length mismatch too large {folder}: Ref={len_ref}, Pred={len_cur}")
                 continue
+            ref_df["frame"] = cur_df['frame']
 
             # 重命名标准分，方便后续处理
-            ref_df.rename(columns={"score": "base_score"}, inplace=True)
+            ref_df.rename(columns={name_map[benchmark]: "base_score"}, inplace=True)
 
             # D. 计算融合分 (Fusion)
             # 假设 compute_final_value 是全局函数
@@ -490,8 +524,8 @@ def evaluate_vad_results(benchmark, version="v13", smooth_base=False):
                 "new_pred": "pred_smooth",
                 "final_score": "final_smooth"
             }
-            if smooth_base:
-                smooth_cols_map["base_score"] = "base_score_smooth"
+            # if smooth_base:
+            #     smooth_cols_map["base_score"] = "base_score_smooth"
 
             for raw, smoothed in smooth_cols_map.items():
                 ref_df[smoothed] = ref_df[raw].ewm(span=10, adjust=True).mean()
@@ -504,11 +538,12 @@ def evaluate_vad_results(benchmark, version="v13", smooth_base=False):
 
             # F. 计算单视频 AUC (只用 master gt)
             # 只有当 GT 包含 0 和 1 时才计算 AUC
-            if len(ref_df["gt"].unique()) > 1:
+            if len(ref_df["label"].unique()) > 1:
                 record = {"vid_name": folder}
                 for metric_name, score_col in metric_config.items():
                     if score_col in ref_df.columns:
-                        auc_val = roc_auc_score(ref_df["gt"], ref_df[score_col])
+                        auc_val = safe_auc(ref_df, "label", score_col)
+
                         record[metric_name] = auc_val
                     else:
                         record[metric_name] = 0.0
@@ -537,11 +572,12 @@ def evaluate_vad_results(benchmark, version="v13", smooth_base=False):
     print(f"\n💾 Saved detailed results to: {save_detail_path}")
 
     # 计算全局 AUC
-    print("\n📊 ===== Global AUC Summary (based on STG-NF GT) =====")
-    if "gt" in final_df.columns:
+    print(f"\n📊 ====={version} Global AUC Summary (based on STG-NF GT) =====")
+    if "label" in final_df.columns:
         for metric_name, score_col in metric_config.items():
             if score_col in final_df.columns:
-                g_auc = roc_auc_score(final_df["gt"], final_df[score_col])
+                g_auc = safe_auc(final_df, "label", score_col)
+
                 print(f"🌟 Global {metric_name}: {g_auc:.5f}")
     
     # 保存分视频 AUC

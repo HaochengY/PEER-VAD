@@ -24,20 +24,47 @@ from emr import EMR
 from utils import evaluate_video 
 from ultralytics import YOLO
 # ==== 全局配置 ====
-CONFIG = {
-    "benchmark": 'stgnf',
-    "version_suffix": 'v9',
-    "clean_mode": 'emr_new_2',
-    "model_path": "/data0/data/yhc/paper_fuxian/AnomalyRuler/get_data/Qwen2-VL-7B",
-    "yolo_path": "/data0/data/yhc/new_folder/methods/RAFT/yolov10l.pt",
-    "base_data_dir": "/data1/yhc/dataset/shanghaitech",
-    "vid_list_file": "file_list.npy",
-    "speed_dict_path": "/data0/data/yhc/new_folder/selfmodify/final_merged_speed_analysis_smoothed.json",
+
+import argparse
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="AnomalyRuler Video Processing Pipeline"
+    )
+
+    parser.add_argument("--benchmark", type=str, default="ar",
+                        help="Dataset benchmark: ar / stgnf / ...")
     
-    "result_root": "/data1/yhc/dataset/shanghaitech/selfmodify/result", # 结果输出根目录
-    "df_dict_root": "/data0/data/yhc/new_folder/selfmodify/df_dict",       # GT CSV 文件夹
-    "stgnf_path": "/data0/data/yhc/new_folder/selfmodify/stg_nf.csv"       # STG-NF 分数文件
-}
+    parser.add_argument("--version", type=str, default="v1",
+                        help="Version suffix, e.g., v1, v2, v3")
+
+    parser.add_argument("--clean_mode", type=str, default="emr_new_2",
+                        help="Cleaning mode: emr / emr_new / emr_new_2")
+
+    parser.add_argument("--debug_emr", action="store_true",
+                        help="Enable debugging for EMR (disable MMG)")
+
+
+    parser.add_argument("--base_dir", type=str, 
+                        default="/data1/yhc/dataset/shanghaitech",
+                        help="Base dataset directory")
+
+    parser.add_argument("--model_path", type=str,
+                        default="/data0/data/yhc/paper_fuxian/AnomalyRuler/get_data/Qwen2-VL-7B",
+                        help="Qwen2-VL model path")
+
+    parser.add_argument("--yolo_path", type=str,
+                        default="/data0/data/yhc/new_folder/methods/RAFT/yolov10l.pt",
+                        help="YOLO model path")
+
+    parser.add_argument("--speed_dict", type=str,
+                        default="/data0/data/yhc/new_folder/selfmodify/final_merged_speed_analysis_smoothed.json",
+                        help="Speed dictionary JSON path")
+
+    parser.add_argument("--mem_version", type=str,
+                        help="Version of memory")
+    return parser.parse_args()
+
 
 def load_models():
     """全局只加载一次大模型"""
@@ -58,12 +85,35 @@ def load_models():
     return model, processor, tokenizer, yolo_model
 
 if __name__ == "__main__":
+    args = parse_args()
+
+    CONFIG = {
+        "benchmark": args.benchmark,
+        "version_suffix": args.version,
+        "clean_mode": args.clean_mode,
+        "model_path": args.model_path,
+        "yolo_path": args.yolo_path,
+        "base_data_dir": args.base_dir,
+        "vid_list_file": "file_list.npy",
+        "speed_dict_path": args.speed_dict,
+        "result_root": f"{args.base_dir}/selfmodify/result",
+        "df_dict_root": "/data0/data/yhc/new_folder/selfmodify/df_dict",
+    }
+    debug_emr = args.debug_emr
+    if debug_emr:
+        resume = True
+        mmg = False
+    else:
+        resume = False
+        mmg = True
+
     # 1. 基础设置
     benchmark = CONFIG["benchmark"]
     VERSION = f'{benchmark}_{CONFIG["version_suffix"]}'
-    MEM_VERSION = '4'
+    MEM_VERSION = args.mem_version
     # 2. 加载模型 (Loop 外)
-    model, processor, tokenizer, yolo_model = load_models()
+    if not debug_emr:
+        model, processor, tokenizer, yolo_model = load_models()
     
     # 3. 准备 Metrics CSV
     metrics_path = f"{CONFIG['result_root']}/auc_result/{benchmark}/overall_metrics_{VERSION}.csv"
@@ -85,17 +135,10 @@ if __name__ == "__main__":
         if VID_NAME not in ["01_0141"]: 
             # continue
             pass
-        debug_emr = False
-        if debug_emr:
-            resume = True
-            mmg = False
-        else:
-            resume = False
-            mmg = True
         # 跳过已处理
         if VID_NAME in vid_df['vid_name'].tolist():
             print(f"⏭️ {VID_NAME} existed, skipping.")
-            # continue 
+            continue 
 
 
 
