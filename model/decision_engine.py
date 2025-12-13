@@ -138,7 +138,7 @@ import os
 # 假设 save_bbox_crop 和 get_logger 已经在外部定义或引入
 # from your_module import save_bbox_crop, get_logger
 
-def check_car_speed(vid_name, CROP_DIR, image_path, speed_dict, action='car', original_image_path=None):
+def check_car_speed(dataset, vid_name, CROP_DIR, image_path, speed_dict, action='car', original_image_path=None):
     """
     检查车辆是否静止，并在检测到移动（异常）时裁剪图片。
     
@@ -156,9 +156,12 @@ def check_car_speed(vid_name, CROP_DIR, image_path, speed_dict, action='car', or
         save_path (str): 裁剪图片的路径 (如果是静止或未裁剪则为 None)
     """
     logger = get_logger(vid_name)
-    
+    if dataset == 'shanghaitech':
+        car_ts = 0.5
+    elif dataset == 'Ped2':
+        car_ts = 0.0
     # 阈值设置：自行车阈值低一点，汽车高一点
-    ts = 0.0 if action == 'bicycle' else 0.5
+    ts = 0.0 if action == 'bicycle' else car_ts
     
     # 1. 准备文件名和 Frame Name
     # image_path 可能是 "/path/to/089.jpg"，我们需要 "089.jpg" 和 "089"
@@ -194,9 +197,15 @@ def check_car_speed(vid_name, CROP_DIR, image_path, speed_dict, action='car', or
     
     # 情况 A: 字典里没数据 -> 默认为静止 (0.0)
     if not found_any:
-        car_speed = 0.0 
-        logger.debug(f"[Speed] 未找到 {dict_key} 的速度数据，默认为 0.0")
-        return True, car_speed, None
+        if dataset == 'shanghaitech':
+            car_speed = 0.0 
+            logger.info(f"[Speed] 未找到 {dict_key} 的速度数据，默认为 0.0")
+            return True, car_speed, None
+
+        elif dataset == 'Ped2':
+            car_speed = 0.1
+            logger.info(f"[Speed] 未找到 {dict_key} 的速度数据，默认为 0.1")
+            return False, car_speed, None
 
     # 情况 B: 有数据
     else:
@@ -318,7 +327,7 @@ def run_expert_yolo(action, prev_path, detector, VID_NAME, CROP_DIR, logger, sco
         logger.warning(f"[YOLO] Failed: {e}")
 
 # --- 专家 B: VQA/Grounding (语义理解) ---
-def run_expert_vqa(action, prev_path, frame_name, appearance, detector, state, VID_NAME, CROP_DIR, STATS, logger, scores):
+def run_expert_vqa(dataset, action, prev_path, frame_name, appearance, detector, state, VID_NAME, CROP_DIR, STATS, logger, scores):
     check_optical = False
     check_yolo = False
 
@@ -334,6 +343,8 @@ def run_expert_vqa(action, prev_path, frame_name, appearance, detector, state, V
             grounding_prompts.append("cart")
         elif action == 'segway':
             grounding_prompts.append("segway")
+        # elif action == 'bicycle':
+        #     grounding_prompts.append("bicycle")
         else:
             pass
         max_vqa_score = 0.0
@@ -352,7 +363,7 @@ def run_expert_vqa(action, prev_path, frame_name, appearance, detector, state, V
             frame_evidence_dir = os.path.join(CROP_DIR, appearance)
 
             # 3. 识别
-            found, _, new_ev_list, score, detected_type = detector.process_frame(
+            found, _, new_ev_list, score, detected_type = detector.process_frame(dataset,
                 frame_evidence_dir=frame_evidence_dir, img_name=frame_name,
                 check_type=check_type, state=state, grounding_prompt=grounding_prompt, check_optical=check_optical, check_yolo=check_yolo
             )
@@ -364,6 +375,8 @@ def run_expert_vqa(action, prev_path, frame_name, appearance, detector, state, V
                 logger.info(f"   -> Prompt '{grounding_prompt}' score: {score:.4f} (New Max)")
         # 2. 循环结束后，将最大值赋值给 scores 对象
         scores.vqa_conf = float(max_vqa_score) if best_evidence_list else 0
+        scores.real_vqa_conf = float(max_vqa_score)
+
         scores.detected_type = detected_type
 
         if is_found_any and best_evidence_list:
@@ -373,16 +386,17 @@ def run_expert_vqa(action, prev_path, frame_name, appearance, detector, state, V
         logger.error(f"[VQA] Failed: {e}")
 
 # --- 专家 C: Physics (速度与静止) ---
-def run_expert_physics(action, prev_path, frame_name, detector, VID_NAME, CROP_DIR, logger, scores):
+def run_expert_physics(dataset, action, prev_path, frame_name, detector, VID_NAME, CROP_DIR, logger, scores):
     # 车辆查静止
     if action in ["vehicle", "car", "truck", "motorcycle", "bicycle"]:
         action = 'bicycle' if action == 'bicycle' else 'vehicle'
-        is_static, speed_val, speed_car_ev = check_car_speed(VID_NAME, CROP_DIR, prev_path, detector.speed_dict, action)
+        is_static, speed_val, speed_car_ev = check_car_speed(dataset, VID_NAME, CROP_DIR, prev_path, detector.speed_dict, action)
         scores.is_static = is_static
         if is_static:
             logger.info(f"[Physics] {action} is STATIC.")
         scores.speed_val = float(speed_val)
-        scores.evidence = speed_car_ev
+        if speed_car_ev:
+            scores.evidence = speed_car_ev
 
     # 人查速度
     elif action in ["segway", "posture", "running", "fighting", "jumping"]:

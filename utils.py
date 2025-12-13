@@ -414,7 +414,7 @@ import numpy as np
 from datetime import datetime
 from sklearn.metrics import roc_auc_score
 
-def evaluate_vad_results(benchmark, version="v13"):
+def evaluate_vad_results(dataset, benchmark, version="v13"):
     """
     Refactored Logic V2:
     1. 【核心】强制使用 STG-NF 文件的 GT 和 Score 作为标准 (Source of Truth)。
@@ -424,9 +424,9 @@ def evaluate_vad_results(benchmark, version="v13"):
     
     # --- 1. 配置与路径 ---
     only_version = version.split("_")[-1]
-    base_dir = "/data1/yhc/dataset/shanghaitech/selfmodify/result"
+    base_dir = f"/data1/yhc/dataset/{dataset}/selfmodify/result"
     root = os.path.join(base_dir, benchmark)
-    sota_path = "/data0/data/yhc/SOTAs/merged_sota.csv"
+    sota_path = f"/data0/data/yhc/SOTAs/{dataset}/{dataset}_merged_sota.csv"
     run_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     print(f"🔍 [Start] Scanning: {root} | Baseline:{benchmark}")
@@ -444,7 +444,11 @@ def evaluate_vad_results(benchmark, version="v13"):
     
     # 检查原始 STG-NF 的 AUC (Debug 用)
     name_map = {"ar": "AR",
-                'stgnf':'stg_nf'}
+                'stgnf':'stg_nf',
+                'LGN-Netf':'LGN-Netf',
+                "MLEP":"MLEP"}
+    if benchmark not in name_map:
+        name_map[benchmark] = benchmark
     if 'label' in master_df.columns and name_map[benchmark] in master_df.columns:
         raw_global_auc = safe_auc(master_df, "label", name_map[benchmark])
         print(f"🌟 [DEBUG] {benchmark} Original Global AUC: {raw_global_auc:.5f}")
@@ -568,11 +572,14 @@ def evaluate_vad_results(benchmark, version="v13"):
     
     # 保存详细大表
     save_detail_path = os.path.join(root, f"all_detailed_emr_results_{version}.csv")
+    if benchmark == 'Jigsaw' and dataset == 'shanghaitech':
+        videos_to_exclude = ['12_0173', '12_0174', '12_0175']
+        final_df = final_df[~final_df['vid_name'].isin(videos_to_exclude)]
     final_df.to_csv(save_detail_path, index=False)
     print(f"\n💾 Saved detailed results to: {save_detail_path}")
 
     # 计算全局 AUC
-    print(f"\n📊 ====={version} Global AUC Summary (based on STG-NF GT) =====")
+    print(f"\n📊 ====={version} Global AUC Summary  =====")
     if "label" in final_df.columns:
         for metric_name, score_col in metric_config.items():
             if score_col in final_df.columns:

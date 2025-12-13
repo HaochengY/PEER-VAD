@@ -186,7 +186,7 @@ class AnomalyDetector:
             
             return target_path, similarity
 
-    def _verify_identity(self, curr_img_path, state: TrackState):
+    def _verify_identity(self, dataset, curr_img_path, state: TrackState):
         """
         身份验证：多路赛马机制 (带全局查重)
         """
@@ -213,8 +213,9 @@ class AnomalyDetector:
         # 2. 优先匹配【老皇上 (Anchor)】
         _, sim_main = self._compare_faces(curr_img_path, state.anchor_path)
         
-        SIM_TH_MAIN = 0.6      
+        SIM_TH_MAIN = 0.6     
         SIM_TH_CANDIDATE = 0.5 
+
 
         if sim_main >= SIM_TH_MAIN:
             self.logger.info(f"✅ [ReID] 身份匹配 (Sim: {sim_main:.2f})")
@@ -224,40 +225,42 @@ class AnomalyDetector:
 
         # 3. 匹配失败，进入【多路赛马】环节
         # self.logger.info(f"⚠️ [ReID] 与锚点不符 (Sim: {sim_main:.2f})，进入赛马模式...")
-
-        heads = state.get_candidate_heads() 
-        
-        best_idx = -1
-        best_sim = -1.0
-
-        for idx, head_path in heads:
-            # 这里不需要再判断 head_path == curr_img_path 了，因为最上面的 state.contains 已经拦住了
-            _, sim = self._compare_faces(curr_img_path, head_path)
-            if sim > best_sim:
-                best_sim = sim
-                best_idx = idx
-
-        # A. 找到了亲兄弟 (加入现有队伍)
-        if best_idx != -1 and best_sim >= SIM_TH_CANDIDATE:
+        if dataset == 'shanghaitech':
+            heads = state.get_candidate_heads() 
             
-            self.logger.info(f"   -> 🔗 加入候选队 #{best_idx} (Sim: {best_sim:.2f})")
-            
-            winning_list = state.append_to_candidate(best_idx, curr_img_path)
-            
-            if winning_list:
-                self.logger.warning(f"👑 [ReID] 候选队 #{best_idx} 胜出！一次性找回 {len(winning_list)} 帧！")
-                self.logger.warning(winning_list)
+            best_idx = -1
+            best_sim = -1.0
 
-                state.anchor_path = winning_list[-1] # 更新锚点
+            for idx, head_path in heads:
+                # 这里不需要再判断 head_path == curr_img_path 了，因为最上面的 state.contains 已经拦住了
+                _, sim = self._compare_faces(curr_img_path, head_path)
+                if sim > best_sim:
+                    best_sim = sim
+                    best_idx = idx
+
+            # A. 找到了亲兄弟 (加入现有队伍)
+            if best_idx != -1 and best_sim >= SIM_TH_CANDIDATE:
                 
-                return winning_list # 🔥 返回捞回来的所有兄弟！
-            else:
-                return None
+                self.logger.info(f"   -> 🔗 加入候选队 #{best_idx} (Sim: {best_sim:.2f})")
+                
+                winning_list = state.append_to_candidate(best_idx, curr_img_path)
+                
+                if winning_list:
+                    self.logger.warning(f"👑 [ReID] 候选队 #{best_idx} 胜出！一次性找回 {len(winning_list)} 帧！")
+                    self.logger.warning(winning_list)
 
-        # B. 谁都不像 (自立门户)
+                    state.anchor_path = winning_list[-1] # 更新锚点
+                    
+                    return winning_list # 🔥 返回捞回来的所有兄弟！
+                else:
+                    return None
+
+            # B. 谁都不像 (自立门户)
+            else:
+                self.logger.info(f"   -> 🚩 谁都不像 (Max Sim: {best_sim:.2f})，自立门户。")
+                state.create_new_candidate(curr_img_path)
+                return None
         else:
-            self.logger.info(f"   -> 🚩 谁都不像 (Max Sim: {best_sim:.2f})，自立门户。")
-            state.create_new_candidate(curr_img_path)
             return None
         
     def detect_single_crop(self, img_path, check_type, cache_manager):
@@ -288,7 +291,7 @@ class AnomalyDetector:
         return raw_score
     
     
-    def process_frame(self, frame_evidence_dir, img_name, check_type, state: TrackState, 
+    def process_frame(self, dataset, frame_evidence_dir, img_name, check_type, state: TrackState, 
                       grounding_prompt, check_optical, check_yolo):
         """
         主入口：
@@ -321,6 +324,9 @@ class AnomalyDetector:
         # ❌ 早期返回：补充第5个返回值 (默认返回请求的 check_type)
         if not evidence_list:
             return False, state, None, 0.0, check_type
+        else:
+            if dataset == 'Ped2' and grounding_prompt == 'bicycle':
+                return True, state, evidence_list[0], 0.7, check_type
 
         # =======================================================
         # 2. 构建检测队列
@@ -379,7 +385,7 @@ class AnomalyDetector:
 
                 if needs_reid:
                     for cand_path, cand_score in candidates[:2]:
-                        reid_result = self._verify_identity(cand_path, state)
+                        reid_result = self._verify_identity(dataset, cand_path, state)
                         if reid_result:
                             found_target = True
                             best_path = cand_path

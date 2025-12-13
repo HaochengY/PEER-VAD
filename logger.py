@@ -30,11 +30,11 @@ def get_logger(vid_name=None):
     )
 
 
-def setup_logger(vid_name, VERSION, benchmark):
+def setup_logger(vid_name, dataset, VERSION, benchmark):
     """
     为单个视频创建独立 logger，并注册到全局缓存。
     """
-    log_dir = f"/data0/data/yhc/new_folder/selfmodify/resource/result/{benchmark}/{vid_name}/logs"
+    log_dir = f"/data0/data/yhc/new_folder/selfmodify/resource/result/{dataset}/{benchmark}/{vid_name}/logs"
     os.makedirs(log_dir, exist_ok=True)
     log_file = os.path.join(log_dir, f"{vid_name}_{VERSION}.log")
 

@@ -85,6 +85,7 @@ def get_last_evidence(result_root, video_id, frame_name, action):
 
 
 def eval_frame_for_action(
+    dataset,
     detector,          # AnomalyDetector 实例
     action,
     prev_path,         # 原始大图路径
@@ -120,7 +121,7 @@ def eval_frame_for_action(
         except:
             logger.warning(f"[YOLO] Detection failed in vehicle: {e}")
         try:
-            run_expert_vqa(action, prev_path, frame_name, appearance, 
+            run_expert_vqa(dataset, action, prev_path, frame_name, appearance, 
                            detector, state, 
                            VID_NAME, CROP_DIR, STATS, logger, scores)
         except Exception as e:
@@ -138,7 +139,7 @@ def eval_frame_for_action(
 
     elif action in ["cart"]:
         try:
-            run_expert_vqa(action, prev_path, frame_name, appearance, 
+            run_expert_vqa(dataset, action, prev_path, frame_name, appearance, 
                            detector, state, 
                            VID_NAME, CROP_DIR, STATS, logger, scores)
         except Exception as e:
@@ -154,12 +155,12 @@ def eval_frame_for_action(
         except:
             logger.warning(f"[YOLO] Detection failed in vehicle: {e}")
         try:
-            run_expert_physics(action, prev_path, frame_name, detector, 
+            run_expert_physics(dataset, action, prev_path, frame_name, detector, 
                                VID_NAME, CROP_DIR, logger, scores)
         except:
             logger.warning(f"[Physics] Detection failed in vehicle: {e}")
         try:
-            run_expert_vqa(action, prev_path, frame_name, appearance, 
+            run_expert_vqa(dataset, action, prev_path, frame_name, appearance, 
                            detector, state, 
                            VID_NAME, CROP_DIR, STATS, logger, scores)
         except Exception as e:
@@ -173,7 +174,7 @@ def eval_frame_for_action(
                 is_anomaly = True
                 reason = f"🚨 [YOLO & Physics] {action} detected with confidence {scores.yolo_conf} and it is moving."
         else:
-            if not scores.is_static:
+            if not scores.is_static and dataset=='shanghaitech':
                 is_anomaly = True
                 reason = f"🚨 [Physics] {action} detected vehicle moving with high speed Z-score {scores.speed_val}."
             else:
@@ -194,18 +195,29 @@ def eval_frame_for_action(
             logger.warning(f"[YOLO] Detection failed in vehicle: {e}")
 
         try:
-            run_expert_physics(action, prev_path, frame_name, detector, 
+            run_expert_physics(dataset, action, prev_path, frame_name, detector, 
                                VID_NAME, CROP_DIR, logger, scores)
         except Exception as e:
             logger.warning(f"[Physics] Detection failed in vehicle: {e}")
 
         try:
-            run_expert_vqa(action, prev_path, frame_name, appearance, 
+            run_expert_vqa(dataset, action, prev_path, frame_name, appearance, 
                            detector, state, 
                            VID_NAME, CROP_DIR, STATS, logger, scores)
         except Exception as e:
             logger.warning(f"[VQA] Detection failed in cart: {e}")
-        if scores.yolo_conf > 0.3 or scores.vqa_conf > 0.7:
+        if dataset == 'shanghaitech':
+            vqa_ts = 0.7 
+            yolo_ts = 0.3
+        elif dataset == 'Ped2':
+            vqa_ts = 0.6
+            yolo_ts = 0.25
+
+        else:
+            vqa_ts = 0
+
+
+        if scores.yolo_conf > yolo_ts or scores.vqa_conf > 0.7 or scores.real_vqa_conf > vqa_ts:
             if scores.is_static:
                 is_anomaly = False
                 reason = f"[YOLO & VQA & Physics] Although there is a {action}, it is static, marking as normal."
@@ -217,13 +229,13 @@ def eval_frame_for_action(
 
     elif action in ['posture',"running", "jumping", "fighting"]:
         try:
-            run_expert_physics(action, prev_path, frame_name, detector, 
+            run_expert_physics(dataset, action, prev_path, frame_name, detector, 
                                VID_NAME, CROP_DIR, logger, scores)
         except:
             logger.warning(f"[Physics] Detection failed in human action: {e}")
         try:
             action = 'posture'
-            run_expert_vqa(action, prev_path, frame_name, appearance, 
+            run_expert_vqa(dataset, action, prev_path, frame_name, appearance, 
                            detector, state, 
                            VID_NAME, CROP_DIR, STATS, logger, scores)
         except Exception as e:
@@ -239,13 +251,13 @@ def eval_frame_for_action(
 
     elif action in ["segway"]:
         try:
-            run_expert_physics(action, prev_path, frame_name, detector, 
+            run_expert_physics(dataset, action, prev_path, frame_name, detector, 
                                VID_NAME, CROP_DIR, logger, scores)
         except:
             logger.warning(f"[Physics] Detection failed in human action: {e}")
 
         try:
-            run_expert_vqa(action, prev_path, frame_name, appearance,
+            run_expert_vqa(dataset, action, prev_path, frame_name, appearance,
                             detector, state, 
                             VID_NAME, CROP_DIR, STATS, logger, scores)
         except Exception as e:
@@ -284,6 +296,7 @@ def eval_frame_for_action(
 
 
 def rollback_for_action(
+    dataset,
     detector,          
     memory_manager,    
     direction,
@@ -361,6 +374,7 @@ def rollback_for_action(
         # 2. 调用 Eval (检测当前帧)
         # ---------------------------------------------------------
         result = eval_frame_for_action(
+            dataset=dataset,
             detector=detector,
             action=action,
             prev_path=prev_path,

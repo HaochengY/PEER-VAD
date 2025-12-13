@@ -39,7 +39,6 @@ def run_grounding(img_path, VID_NAME, CROP_DIR, STATS, frame_name, qs="Person", 
         "-t '{qs}' "
         "-n '{save_name}' "
     )
-    
     frame_evidence_dir = os.path.join(CROP_DIR, appearance)
     os.makedirs(frame_evidence_dir, exist_ok=True)
     

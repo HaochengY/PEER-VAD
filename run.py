@@ -34,7 +34,8 @@ def parse_args():
 
     parser.add_argument("--benchmark", type=str, default="ar",
                         help="Dataset benchmark: ar / stgnf / ...")
-    
+    parser.add_argument("--dataset", type=str, default="shanghaitech",
+                        help="Dataset : shanghaitech / ped2 / ...")
     parser.add_argument("--version", type=str, default="v1",
                         help="Version suffix, e.g., v1, v2, v3")
 
@@ -46,7 +47,7 @@ def parse_args():
 
 
     parser.add_argument("--base_dir", type=str, 
-                        default="/data1/yhc/dataset/shanghaitech",
+                        default="/data1/yhc/dataset",
                         help="Base dataset directory")
 
     parser.add_argument("--model_path", type=str,
@@ -54,7 +55,7 @@ def parse_args():
                         help="Qwen2-VL model path")
 
     parser.add_argument("--yolo_path", type=str,
-                        default="/data0/data/yhc/new_folder/methods/RAFT/yolov10l.pt",
+                        default="/data0/data/yhc/new_folder/multi_modal_generator/RAFT/yolov10l.pt",
                         help="YOLO model path")
 
     parser.add_argument("--speed_dict", type=str,
@@ -85,7 +86,32 @@ def load_models():
     return model, processor, tokenizer, yolo_model
 
 if __name__ == "__main__":
-    args = parse_args()
+    # args = parse_args()
+    class FakeArgs:
+        def __init__(self):
+            # --- 数据集和版本配置 ---
+            self.benchmark = "AR"
+            self.dataset = "Ped2"
+            self.version = "v3"
+            
+            # --- 清理和调试配置 ---
+            self.clean_mode = "emr_new_2"
+            self.debug_emr = False  # action="store_true" 默认是 False
+
+            # --- 路径配置 ---
+            self.base_dir = "/data1/yhc/dataset"
+            self.model_path = "/data0/data/yhc/paper_fuxian/AnomalyRuler/get_data/Qwen2-VL-7B"
+            self.yolo_path = "/data0/data/yhc/new_folder/multi_modal_generator/RAFT/yolov10l.pt"
+            if self.dataset == 'shanghaitech':
+                self.speed_dict = "/data0/data/yhc/new_folder/selfmodify/final_merged_speed_analysis_smoothed.json"
+            elif self.dataset == 'Ped2':
+                self.speed_dict = "/data0/data/yhc/new_folder/selfmodify/test_speed_error_Pred2.json"
+            # --- 内存版本 (无默认值) ---
+            self.mem_version = '1' # 默认为 None，因为原代码没有 default=...
+
+    # 实例化虚假的参数对象
+    args = FakeArgs()
+
 
     CONFIG = {
         "benchmark": args.benchmark,
@@ -93,12 +119,12 @@ if __name__ == "__main__":
         "clean_mode": args.clean_mode,
         "model_path": args.model_path,
         "yolo_path": args.yolo_path,
-        "base_data_dir": args.base_dir,
-        "vid_list_file": "file_list.npy",
+        "base_data_dir": f"{args.base_dir}/{args.dataset}",
         "speed_dict_path": args.speed_dict,
-        "result_root": f"{args.base_dir}/selfmodify/result",
-        "df_dict_root": "/data0/data/yhc/new_folder/selfmodify/df_dict",
+        "result_root": f"{args.base_dir}/{args.dataset}/selfmodify/result",
+        "df_dict_root": f"/data0/data/yhc/new_folder/selfmodify/df_dict/df_dict_{args.dataset}",
     }
+    print(CONFIG)
     debug_emr = args.debug_emr
     if debug_emr:
         resume = True
@@ -114,6 +140,9 @@ if __name__ == "__main__":
     # 2. 加载模型 (Loop 外)
     if not debug_emr:
         model, processor, tokenizer, yolo_model = load_models()
+    else:
+        model = processor =  tokenizer =  yolo_model = None
+
     
     # 3. 准备 Metrics CSV
     metrics_path = f"{CONFIG['result_root']}/auc_result/{benchmark}/overall_metrics_{VERSION}.csv"
@@ -125,7 +154,8 @@ if __name__ == "__main__":
         vid_df = pd.DataFrame(columns=["vid_name", f"auc_base({benchmark})", "auc_OurModel(original)", "auc_OurModel(Processed)", "Improved", "Generated_time"])
 
     # 4. 读取视频列表
-    vid_list = np.load(CONFIG["vid_list_file"], allow_pickle=True).tolist()
+    vid_list = np.load(f"{args.dataset}_vidlist.npy", allow_pickle=True).tolist()
+    
     
     # ==========================================
     # 🎬 视频处理主循环
@@ -140,18 +170,16 @@ if __name__ == "__main__":
             print(f"⏭️ {VID_NAME} existed, skipping.")
             continue 
 
-
-
         try:
             # --- A. 环境初始化 ---
-            logger, log_file = setup_logger(VID_NAME, VERSION, benchmark)
+            logger, log_file = setup_logger(VID_NAME, args.dataset, VERSION, benchmark)
             logger.info(f"🚀 Start processing video {VID_NAME}")
             start_time = time.time()
 
             # 路径定义
-            CROP_DIR = f"{CONFIG['base_data_dir']}/selfmodify/crop/{VID_NAME}"
+            CROP_DIR = f"{CONFIG['base_data_dir']}/selfmodify/crop/{args.dataset}/{VID_NAME}"
             INPUT_FOLDER = f"{CONFIG['base_data_dir']}/testing/frames/{VID_NAME}"
-            BENCHMARK_MEM_PATH = f"/data0/data/yhc/new_folder/selfmodify/benchmark_memory/{benchmark}_mem_{MEM_VERSION}/{benchmark}_res_{VID_NAME}.json"
+            BENCHMARK_MEM_PATH = f"/data0/data/yhc/new_folder/selfmodify/benchmark_memory/{args.dataset}/{benchmark}_mem_{MEM_VERSION}/{benchmark}_res_{VID_NAME}.json"
             logger.info(f"Using Memory:{BENCHMARK_MEM_PATH}")
             # 统计字典
             STATS = {
@@ -168,7 +196,6 @@ if __name__ == "__main__":
                 tokenizer=tokenizer,
                 processor=processor,
                 stats=STATS,
-                # crop_dir=CROP_DIR,
                 speed_dict_path=CONFIG["speed_dict_path"], 
             )
             
@@ -198,7 +225,8 @@ if __name__ == "__main__":
                 video_track_states = {}
                 sorted_anchors = sorted(anchor_memory.keys())
                 for img_name in sorted_anchors:
-                    img_path = os.path.join(INPUT_FOLDER, img_name)
+                    # img_path = os.path.join(INPUT_FOLDER, img_name)
+                    img_path = f"/{img_name}"
                     anchor_data = anchor_memory[img_name]
                     actions = anchor_data['action']
                     
@@ -221,6 +249,7 @@ if __name__ == "__main__":
                         
                         # Backward
                         prev_evidence = rollback_for_action(
+                            dataset=args.dataset,
                             detector=detector,
                             memory_manager=memory_manager, # 传入 Manager
                             direction='backward',
@@ -240,6 +269,7 @@ if __name__ == "__main__":
                         # Forward
                         # 重置状态
                         rollback_for_action(
+                            dataset=args.dataset,
                             detector=detector,
                             memory_manager=memory_manager,
                             direction='forward',
@@ -321,4 +351,4 @@ if __name__ == "__main__":
 
     # --- G. 全局评估 ---
     print("\n🌐 Calculating Global Metrics...")
-    final_df, auc_df = evaluate_vad_results(benchmark, VERSION)
+    final_df, auc_df = evaluate_vad_results(args.dataset, benchmark, VERSION)
