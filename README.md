@@ -1,74 +1,61 @@
-# PEER-VAD
+<div align="center">
+<h2 align="center">
+PEER-VAD
+</h2>
 
-> Official repository for **PEER-VAD**, accepted by **ACM Multimedia (ACM MM)**.
+<h4 align="center">
+Official repository for our ACM Multimedia paper.
+</h4>
 
-[![Paper](https://img.shields.io/badge/Paper-arXiv%20coming%20soon-b31b1b.svg)](#)
-[![Code](https://img.shields.io/badge/Code-coming%20soon-lightgrey.svg)](#)
-[![Conference](https://img.shields.io/badge/ACM%20MM-Accepted-blue.svg)](#)
-[![Task](https://img.shields.io/badge/Task-Video%20Anomaly%20Detection-green.svg)](#)
+<h5 align="center">
+If you find our project useful, please give us a star on GitHub for the latest updates.
+</h5>
 
-PEER-VAD is a multimodal reasoning framework for video anomaly detection. The project explores how vision-language models, event-level memory, and evidence-guided reasoning can be used to identify abnormal events in surveillance videos.
-
-The arXiv paper and cleaned code release are being prepared.
+</div>
 
 ## News
 
-- **2026.07**: PEER-VAD has been accepted by ACM Multimedia.
-- **Coming soon**: arXiv preprint, cleaned code, checkpoints, and detailed running instructions.
+* **[2026.07]** PEER-VAD is accepted by ACM Multimedia.
+* **[Coming Soon]** We will release the arXiv preprint.
+* **[Coming Soon]** We will release the cleaned code, running scripts, and evaluation instructions.
 
-## Overview
+## Highlights
 
-Video anomaly detection requires more than assigning frame-level anomaly scores. Many abnormal events are temporal, sparse, and context-dependent: a single frame may be ambiguous, while the surrounding event trajectory provides the key evidence.
+> **Abstract:** Video anomaly detection is challenging because abnormal events are often sparse, temporal, and context-dependent. A single frame can be ambiguous, while event-level evidence across time is often necessary for reliable anomaly localization.
 
-PEER-VAD is designed around event-level reasoning. It builds and refines multimodal event memory from video evidence, then uses this memory to support more reliable anomaly localization and post-processing.
+PEER-VAD explores a multimodal reasoning pipeline for video anomaly detection. It leverages vision-language models, localized visual evidence, and event-level memory to identify and refine abnormal events in surveillance videos.
 
-## Key Ideas
+> Instead of treating video anomaly detection as only frame-level scoring, PEER-VAD builds structured event memory from video evidence. This enables the model to reason about abnormal behaviors over temporal segments and supports more interpretable anomaly localization.
 
-- **Multimodal event reasoning**: Uses visual evidence and language-level event descriptions to reason about abnormal behavior.
-- **Event-level memory construction**: Aggregates frame evidence into event periods instead of treating every frame independently.
-- **Evidence-guided verification**: Checks candidate abnormal events with localized visual evidence and expert-style verification rules.
-- **Temporal refinement**: Refines noisy event predictions through memory cleaning and event-level post-processing.
-- **Practical VAD setting**: Targets standard video anomaly detection benchmarks such as ShanghaiTech and UCSD Ped2.
+The project focuses on practical video anomaly detection settings and standard benchmarks such as ShanghaiTech and UCSD Ped2.
 
-## Repository Status
-
-This repository is currently under preparation for public release.
-
-| Item | Status |
-| --- | --- |
-| Paper | arXiv coming soon |
-| Code | coming soon |
-| Checkpoints | coming soon |
-| Data preprocessing | coming soon |
-| Evaluation scripts | coming soon |
-
-## Method
-
-The current implementation contains the core components used by PEER-VAD:
-
-- `AnomalyDetector`: verifies candidate abnormal events with visual and multimodal evidence.
-- `MemoryManager`: stores and updates event-level memory.
-- `TrackState`: maintains temporal state for event tracking.
-- `EMR`: performs event memory refinement and post-processing.
-- `run.py`: provides the main experimental pipeline.
-
-More stable APIs and reproducible scripts will be released after code cleanup.
+> We are currently preparing the public release. The repository will be updated with the paper, cleaned implementation, environment setup, dataset preparation, and evaluation commands.
 
 ## TODO
 
-- [ ] Release arXiv link.
-- [ ] Release cleaned inference code.
+- [x] Create the project homepage.
+- [x] Announce ACM Multimedia acceptance.
+- [ ] Release the arXiv paper.
+- [ ] Release the cleaned code.
 - [ ] Release environment setup instructions.
-- [ ] Release dataset preparation scripts.
-- [ ] Release benchmark evaluation commands.
+- [ ] Release dataset preprocessing scripts.
+- [ ] Release benchmark evaluation scripts.
 - [ ] Release citation information.
 
-## Citation
+## Code
 
-If you find this work useful, please consider citing our paper. The BibTeX entry will be updated after the arXiv/proceedings version is available.
+The code is being cleaned for public release.
+
+```bash
+# Coming soon
+```
+
+## Paper
+
+The arXiv preprint is being prepared and will be linked here once available.
 
 ```bibtex
-@inproceedings{peer_vad,
+@inproceedings{peer-vad,
   title     = {PEER-VAD},
   author    = {Coming soon},
   booktitle = {Proceedings of the ACM International Conference on Multimedia},
