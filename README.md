@@ -1,21 +1,21 @@
 <div align="center">
-<h2 align="center">
-PEER-VAD
+<h2 align="center">  <a href="https://arxiv.org">
+PEER-VAD: Prior-enhanced Event Refinement for Video Anomaly Detection
 </h2>
 
 <h4 align="center">
-Official repository for our ACM Multimedia paper.
+This repo is the official implementation of "PEER-VAD: Prior-enhanced Event Refinement for Video Anomaly Detection" (accepted at ACMMM'26) for the MLLM-based VAD setting.
 </h4>
 
 <h5 align="center">
-If you find our project useful, please give us a star on GitHub for the latest updates.
+If you find our project useful, please give us a star ⭐ on GitHub for the latest updates.
 </h5>
 
 </div>
 
 ## News
 
-* **[2026.07]** PEER-VAD is accepted by ACM Multimedia.
+* **[2026.07]** 🎉🎉🎉 Our PEER-VAD is accepted by ACMMM 2026.
 * **[Coming Soon]** We will release the arXiv preprint.
 * **[Coming Soon]** We will release the cleaned code, running scripts, and evaluation instructions.
 
