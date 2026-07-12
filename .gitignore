@@ -1,0 +1,11 @@
+###############################
+# Python / Environment files
+###############################
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.so
+auc_result/
+result/
+
