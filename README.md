@@ -99,17 +99,6 @@ bash run.sh
 
 The launcher resolves its own directory and accepts `MODEL`, `MEM_VERSION`, `MODEL_VERSION`, `RATIO`, `DATASET`, and `PYTHON_BIN` overrides. `run.py` now reads actual command-line arguments instead of a development argument object. `python run.py --help` works before importing model dependencies.
 
-## Release checklist
-
-- [x] Public paper link, verified publication metadata, and complete BibTeX.
-- [x] English source text and configurable local resource paths.
-- [x] Direct dependency inventory and configuration examples.
-- [ ] Exact experiment environment and checkpoint identifiers.
-- [ ] GroundingDINO crop adapter and motion-prior preparation.
-- [ ] Complete dataset, ground-truth, caption, and baseline preparation.
-- [ ] Resolve deterministic runtime and evaluation issues in the code review.
-- [ ] Per-benchmark configurations, all published ablations, and result artifacts.
-- [ ] Clean-environment reproduction with paper-matching metrics.
 
 ## Optional notifications
 
