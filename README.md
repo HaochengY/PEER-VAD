@@ -10,7 +10,6 @@ Haocheng Yang, Mingjie Sun, Yupei Wu, and Eng Gee Lim.
 ## News
 
 - **2026-11-09:** The paper became available online in the ACM Digital Library.
-- **2026-12-08:** English source text, portable path configuration, verified publication/citation information, and removal of unused development entry points.
 - **2026-07:** PEER-VAD was accepted at ACM Multimedia 2026.
 
 The online date is verified against the [official Crossref record](https://api.crossref.org/works/10.1145/3767308.3835130). Crossref separately lists 2026-11-10 as the print publication date.
