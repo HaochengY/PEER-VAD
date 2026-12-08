@@ -1,13 +1,10 @@
-import math
-import torch
-from PIL import Image
-from transformers import Qwen2VLProcessor, Qwen2VLForConditionalGeneration,AutoTokenizer
+"""Visual question answering and Yes/No sequence probabilities."""
 
+import math
 import time
 
+import torch
 from PIL import Image
-from huisu import *
-from logger import setup_logger, get_logger
 
 def build_messages(image, question, lang="en", prob=True):
     """Build the model input messages."""

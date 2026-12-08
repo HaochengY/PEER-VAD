@@ -1,16 +1,14 @@
-from utils import *
-from groundingdino_api import *
-from checker import *
-import re
-import itertools
-from logger import get_logger
-import traceback
+import json
 import os
-import shutil  # Import shutil for file operations.
-from datetime import datetime  # <--- Newly added import.
+import re
+import shutil
+from datetime import datetime
+
+from logger import get_logger
+from utils import get_frame_idx, get_tol
 
 class MemoryManager:
-    def __init__(self, vid_name, benchmark, version, 
+    def __init__(self, vid_name, benchmark, version,
                  result_root,
                  resume=False):
         self.vid_name = vid_name
@@ -18,14 +16,14 @@ class MemoryManager:
         self.save_dir = os.path.join(result_root, vid_name, version)
         os.makedirs(self.save_dir, exist_ok=True)
         self.memory_path = os.path.join(self.save_dir, f"original_memory_{vid_name}_{version}.json")
-        
+
         if resume:
             print(f"🔄 Resuming memory from {self.memory_path}")
             self.memory = self._load_memory()
         else:
             print(f"✨ Starting fresh run for {vid_name}. Clearing old data.")
-            self._clear_previous_data() 
-            self.memory = {} 
+            self._clear_previous_data()
+            self.memory = {}
 
     def _load_memory(self):
         if os.path.exists(self.memory_path):
@@ -42,7 +40,7 @@ class MemoryManager:
             for item in os.listdir(self.save_dir):
                 item_path = os.path.join(self.save_dir, item)
                 # Delete all files and directories except the current version of the JSON file.
-                if item_path != self.memory_path: 
+                if item_path != self.memory_path:
                     if os.path.isdir(item_path):
                         shutil.rmtree(item_path)
                     else:
@@ -50,7 +48,7 @@ class MemoryManager:
     def save_memory(self, data=None, path=None):
         target_data = data if data is not None else self.memory
         target_path = path if path else self.memory_path
-        
+
         # 1. Sort using the original logic.
         try:
             sorted_data = dict(sorted(target_data.items(), key=lambda x: self._sort_key(x)))
@@ -67,7 +65,7 @@ class MemoryManager:
             with open(tmp_path, "w", encoding='utf-8') as f:
                 # ensure_ascii=False preserves Unicode characters instead of emitting \uXXXX escapes.
                 json.dump(sorted_data, f, indent=2, ensure_ascii=False)
-                
+
                 # === Critical step: force data to disk ===
                 # Ensure buffered data is written to disk rather than left in memory.
                 f.flush()
@@ -96,7 +94,7 @@ class MemoryManager:
         2. Try the anchor (preferred_key) -> merge.
         3. Try other events of the same class (global search) -> merge.
         4. No eligible destination -> create a new event.
-        
+
         Returns:
             final_key: The key that receives the data.
             stop_flag: Whether processing stopped because the data already exists.
@@ -107,11 +105,11 @@ class MemoryManager:
         stop = False
         current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         curr_frame_idx = get_frame_idx(img_name)
-        
+
         base_action = action.split('_')[0] if "_" in action else action
-        
+
         target_key = None
-        status = "" 
+        status = ""
 
         # ==================================================
         # Decision logic.
@@ -125,32 +123,31 @@ class MemoryManager:
 
         else:
             # Try merging only when creation is not forced.
-            
+
             # --- Priority 2: Try merging into the anchor ---
             if preferred_key and (preferred_key in self.memory):
                 if self._check_tolerance(preferred_key, curr_frame_idx):
                     target_key = preferred_key
                     status = "MERGED_ANCHOR"
-            
+
             # --- Priority 3: Global search ---
             # If the anchor does not match (target_key is None), try other events of the same class.
             if target_key is None:
                 # Find all keys of the same class (for example car_1, car_2...).
                 candidate_keys = [k for k in self.memory.keys() if k == base_action or k.startswith(f"{base_action}_")]
-                
+
                 # Sorting by creation time or numeric suffix may be preferable; iterate directly here.
                 for cand_key in candidate_keys:
                     # Skip the anchor that just failed the check.
-                    if cand_key == preferred_key: 
+                    if cand_key == preferred_key:
                         continue
-                    
+
                     # Check whether the frame can be inserted.
                     if self._check_tolerance(cand_key, curr_frame_idx):
                         target_key = cand_key
                         status = "MERGED_GLOBAL"
-                        # logger.info(f"🔍 Global search hit: {curr_frame_idx} -> {cand_key}")
                         break # Stop at the first match.
-            
+
             # --- Priority 4: No match -> mark for creation ---
             if target_key is None:
                 if preferred_key:
@@ -173,10 +170,10 @@ class MemoryManager:
                         idx = int(k.split('_')[-1])
                         used_indices.append(idx)
                     except: pass
-            
+
             next_idx = max(used_indices) + 1 if used_indices else 1
             target_key = f"{base_action}_{next_idx}"
-            
+
             # Initialize.
             self.memory[target_key] = {
                 "period": [],
@@ -203,13 +200,13 @@ class MemoryManager:
             except Exception: pass
 
         self.save_memory()
-        
+
         # Calculate the current tolerance.
         final_len = 0
         if self.memory[target_key]["period"]:
              frames = [get_frame_idx(p) for p in self.memory[target_key]["period"]]
              final_len = max(frames) - min(frames) + 1
-        
+
         return target_key, stop, get_tol(final_len), status
 
     def _check_tolerance(self, key, curr_frame_idx):
@@ -217,15 +214,15 @@ class MemoryManager:
         period_list = self.memory[key]["period"]
         if not period_list:
             return True # Allow insertion into an empty list by default.
-            
+
         frames = [get_frame_idx(p) for p in period_list]
         if not frames: return True
-        
+
         current_len = max(frames) - min(frames) + 1
         TOLERANCE = 5
-        
+
         min_f, max_f = min(frames), max(frames)
-        
+
         # Any frame in [Start - Tol, End + Tol] is considered a match.
         if (min_f - TOLERANCE) <= curr_frame_idx <= (max_f + TOLERANCE):
             return True

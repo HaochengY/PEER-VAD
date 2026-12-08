@@ -1,17 +1,19 @@
-from paths import BASELINE_ROOT, DATA_ROOT
-import os
-import numpy as np
+"""Shared frame, crop, score-fusion, and evaluation helpers."""
+
 import json
-import pandas as pd
-from sklearn.metrics import roc_auc_score, confusion_matrix, classification_report
-from datetime import datetime
-from logger import get_logger
-import glob
-import smtplib
-from email.mime.text import MIMEText
+import os
 import re
-        # 0. Helper: extract the frame index
-# For filenames such as "01_0025_150.jpg" or "150.jpg", use the last numeric component
+from datetime import datetime
+
+import numpy as np
+import pandas as pd
+from PIL import Image
+from sklearn.metrics import roc_auc_score
+
+from logger import get_logger
+from paths import BASELINE_ROOT, DATA_ROOT
+
+
 def get_frame_idx(filename):
     try:
         base = os.path.splitext(os.path.basename(filename))[0]
@@ -26,6 +28,7 @@ def get_frame_idx(filename):
         return int(re.findall(r'\d+', base)[-1]) 
     except:
         return -1
+
 
 def get_tol(length, l_bar=175):
     e_min = 1
@@ -43,6 +46,7 @@ def find_last_frame(img_path):
     prev_path = os.path.join(folder, f"{prev:03d}{ext}")
     return prev_path if os.path.exists(prev_path) else None
 
+
 def find_next_frame(img_path):
     """Return the path of the next frame."""
     folder, name = os.path.split(img_path)
@@ -50,14 +54,6 @@ def find_next_frame(img_path):
     prev = int(stem) + 1
     prev_path = os.path.join(folder, f"{prev:03d}{ext}")
     return prev_path if os.path.exists(prev_path) else None
-
-
-import os
-import json
-import pandas as pd
-import numpy as np
-from datetime import datetime
-from sklearn.metrics import roc_auc_score, confusion_matrix, classification_report
 
 
 def evaluate_video(config, vid_name, duration, STATS, version, mode=None):
@@ -130,7 +126,6 @@ def evaluate_video(config, vid_name, duration, STATS, version, mode=None):
                 df_filenames = df['frame'].apply(os.path.basename)
                 df["pred2"] = df_filenames.isin(anomaly_frames).astype(int)
             else:
-                # logger.warning(f"⚠️ JSON not found: {json_path}")
                 df["pred2"] = 0
         except Exception as e:
             logger.warning(f"⚠️ Failed to process JSON: {e}")
@@ -178,41 +173,7 @@ def evaluate_video(config, vid_name, duration, STATS, version, mode=None):
     except Exception as e:
         logger.error(f"❌ Error in {vid_name}: {e}", exc_info=True)
         return 0, 0, 0
-    
 
-
-def clean_result(vid_name):
-    logger = get_logger(vid_name)
-
-    folder = f"{DATA_ROOT}/shanghaitech/selfmodify/crop/{vid_name}/result"
-    deleted = 0
-
-    # =============================
-    # 1) Delete all JPG files, including those in subdirectories
-    # =============================
-    for f in glob.glob(os.path.join(folder, "**/*.jpg"), recursive=True):
-        os.remove(f)
-        deleted += 1
-
-    # =============================
-    # 2) Remove empty directories, starting with the deepest ones
-    # =============================
-    removed_dirs = 0
-    for root, dirs, files in os.walk(folder, topdown=False):
-        # Skip the result root directory
-        if root == folder:
-            continue
-        if not dirs and not files:  # Empty directory
-            os.rmdir(root)
-            removed_dirs += 1
-
-    logger.info(
-        f"[clean_result] Deleted {deleted} JPG files and removed {removed_dirs} empty subdirectories → {folder}"
-    )
-
-
-import matplotlib.pyplot as plt
-from PIL import Image
 
 def save_bbox_crop(img_path, bbox, label=None, save_path=None, expand_ratio=0.5):
     """
@@ -260,99 +221,6 @@ def save_bbox_crop(img_path, bbox, label=None, save_path=None, expand_ratio=0.5)
     crop.save(save_path)
 
 
-
-def is_frame_revised_by_prefix(cur_action, prev_path, new_memory):
-    """
-    Check whether prev_path falls within the frame range of an already revised event with the same cur_action prefix.
-    """
-
-    # Current action prefix, e.g. skateboard_3 → skateboard
-    prefix = cur_action.split("_")[0]
-
-    # Extract the frame index from prev_path, e.g. xxx_023.jpg → 23
-    try:
-        prev_frame_id = int(os.path.basename(prev_path)[-7:-4])
-    except:
-        return False  # Treat the frame as unrevised if its index cannot be extracted
-
-    # Iterate over events in new_memory with the same prefix
-    for key, info in new_memory.items():
-        if not key.startswith(prefix):
-            continue
-
-        period = info.get("period", [])
-        if not period:
-            continue
-
-        # ===== Get the start and end frame indices for this event =====
-        frame_ids = []
-        for p in period:
-            try:
-                fid = int(os.path.basename(p)[-7:-4])
-                frame_ids.append(fid)
-            except:
-                continue
-
-        if not frame_ids:
-            continue
-
-        start_f = min(frame_ids)
-        end_f = max(frame_ids)
-
-        # ===== Check whether the current frame lies within the event interval =====
-        if start_f <= prev_frame_id <= end_f:
-            return True
-
-    return False
-
-def sort_key_event(item):
-    """
-    item: (key, value)
-    key has the form running_3 or skateboard_10
-    Return the sort key: (prefix, numeric index)
-    """
-    key = item[0]
-    parts = key.split("_")
-
-    prefix = parts[0]
-    try:
-        idx = int(parts[1])
-    except:
-        idx = 999999  # Fallback
-
-    return (prefix, idx)
-
-
-
-
-
-def send_email(content="Notification from PEER-VAD."):
-    """Send an explicitly requested notification using environment credentials."""
-    import smtplib
-    from email.mime.text import MIMEText
-
-    sender = os.environ.get("PEER_VAD_SMTP_USERNAME")
-    password = os.environ.get("PEER_VAD_SMTP_PASSWORD")
-    receiver = os.environ.get("PEER_VAD_SMTP_RECIPIENT") or sender
-    if not sender or not password:
-        raise RuntimeError(
-            "Set PEER_VAD_SMTP_USERNAME and PEER_VAD_SMTP_PASSWORD before sending email."
-        )
-    host = os.environ.get("PEER_VAD_SMTP_HOST", "smtp.qq.com")
-    port = int(os.environ.get("PEER_VAD_SMTP_PORT", "465"))
-    msg = MIMEText(content, "plain", "utf-8")
-    msg["Subject"] = "PEER-VAD execution alert"
-    msg["From"] = sender
-    msg["To"] = receiver
-    try:
-        with smtplib.SMTP_SSL(host, port, timeout=30) as server:
-            server.login(sender, password)
-            server.sendmail(sender, [receiver], msg.as_string())
-        print("Email notification sent successfully.")
-    except Exception as error:
-        print(f"Email notification failed: {error}")
-
-
 def compute_final_value(pred2, real_pred):
     """
     Excel-style logic:
@@ -363,7 +231,6 @@ def compute_final_value(pred2, real_pred):
     if pred2 == 1:
         return 1
     return real_pred if real_pred < 0.5 else 0
-
 
 
 def process_unknown(memory,method='freq'):
@@ -382,9 +249,7 @@ def process_unknown(memory,method='freq'):
             elif method == 'all':
                 item['action'] = ['skateboard', 'running', 'bicycle', 'car']
     return memory
-from sklearn.metrics import roc_auc_score
-import numpy as np
-import pandas as pd
+
 
 def safe_auc(df, label_col, score_col, pos_label=1):
     """
@@ -415,12 +280,6 @@ def safe_auc(df, label_col, score_col, pos_label=1):
     return auc
 
 
-import os
-import pandas as pd
-import numpy as np
-from datetime import datetime
-from sklearn.metrics import roc_auc_score
-
 def evaluate_vad_results(dataset, benchmark, version="v13"):
     """
     Refactored Logic V2:
@@ -449,7 +308,7 @@ def evaluate_vad_results(dataset, benchmark, version="v13"):
     # Extract the folder name (assuming frame uses the "folder/img_xxx.jpg" format)
     master_df['folder'] = master_df['frame'].apply(lambda x: x[:7])
     
-    # Check the original STG-NF AUC for debugging
+    # Report the unrefined baseline for comparison.
     name_map = {"ar": "AR",
                 'stgnf':'stg_nf',
                 'LGN-Netf':'LGN-Netf',
@@ -458,7 +317,7 @@ def evaluate_vad_results(dataset, benchmark, version="v13"):
         name_map[benchmark] = benchmark
     if 'label' in master_df.columns and name_map[benchmark] in master_df.columns:
         raw_global_auc = safe_auc(master_df, "label", name_map[benchmark])
-        print(f"🌟 [DEBUG] {benchmark} Original Global AUC: {raw_global_auc:.5f}")
+        print(f"🌟 {benchmark} Baseline Global AUC: {raw_global_auc:.5f}")
     
     # Map reference data as folder -> DataFrame, sorted by frame
     # Keep only the required columns: gt (label), score (original score), and frame (alignment)
@@ -535,8 +394,6 @@ def evaluate_vad_results(dataset, benchmark, version="v13"):
                 "new_pred": "pred_smooth",
                 "final_score": "final_smooth"
             }
-            # if smooth_base:
-            #     smooth_cols_map["base_score"] = "base_score_smooth"
 
             for raw, smoothed in smooth_cols_map.items():
                 ref_df[smoothed] = ref_df[raw].ewm(span=10, adjust=True).mean()

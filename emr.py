@@ -1,14 +1,13 @@
-from paths import DATA_ROOT, WORK_ROOT
 import os
 import re
 import json
+from collections import defaultdict
+
 import numpy as np
 from PIL import Image
 import torch
 import clip
-import matplotlib.pyplot as plt
 from logger import get_logger
-
 
 # ==============================================================
 # 1. Utility: parse frame numbers.
@@ -66,13 +65,22 @@ def collect_all_res_evidence(res, base_folder):
 
 
 # ==============================================================
-# 5. Load CLIP.
+# 5. Load CLIP on the first feature extraction.
 # ==============================================================
 device = "cuda" if torch.cuda.is_available() else "cpu"
-clip_model, preprocess = clip.load("ViT-B/32", device=device)
+clip_model = None
+preprocess = None
+
+
+def _ensure_clip_loaded():
+    """Load the unchanged CLIP encoder only when image features are requested."""
+    global clip_model, preprocess
+    if clip_model is None:
+        clip_model, preprocess = clip.load("ViT-B/32", device=device)
 
 
 def extract_clip_feat(img_path):
+    _ensure_clip_loaded()
     try:
         img = Image.open(img_path).convert("RGB")
         img = preprocess(img).unsqueeze(0).to(device)
@@ -119,27 +127,7 @@ def compute_similarity_matrix(feat_dict):
 
 
 # ==============================================================
-# 8. center frame
-# ==============================================================
-def get_center_frame(period):
-    nums = sorted([
-        int(os.path.splitext(os.path.basename(p))[0]) for p in period
-    ])
-    return nums[len(nums)//2]
-
-
-# ==============================================================
-# 9. event length
-# ==============================================================
-def get_event_length(period):
-    nums = sorted([
-        int(os.path.splitext(os.path.basename(p))[0]) for p in period
-    ])
-    return nums[-1] - nums[0] + 1
-
-
-# ==============================================================
-# 10. Visual similarity x decay x length boost.
+# 8. Fuse visual similarity with temporal boundary decay.
 # ==============================================================
 def fuse_similarity(sim_matrix, keys, period_map, sigma=50):
     """
@@ -192,80 +180,6 @@ def fuse_similarity(sim_matrix, keys, period_map, sigma=50):
     sim_new = sim_matrix * decay
     return sim_new, decay
 
-import json
-import os
-
-def build_json_outputs(events, single_periods, global_period, vid_name):
-    """
-    Input:
-        events          —— List of event names, for example ['skateboard_10', 'skateboard_11', ...]
-        single_periods  —— Frame list for each individual event.
-        global_period   —— (global start frame, global end frame).
-        vid_name        —— '01_0015'
-
-    Output:
-        json_all  —— Separate output for each event.
-        json_real —— Overall anomaly span.
-    """
-
-    # Used as the path prefix.
-    frame_base = f"{DATA_ROOT}/shanghaitech/testing/frames/{vid_name}"
-
-    # =====================================================
-    # 1. json_all (a separate period for each event).
-    # =====================================================
-    json_all = {}
-
-    for evt in events:
-        frames = single_periods[evt]
-        json_all[evt] = {
-            "period": [
-                f"{frame_base}/{f:03d}.jpg"  # Zero-pad to three digits.
-                for f in frames
-            ]
-        }
-
-    # =====================================================
-    # 2. json_real (one combined period).
-    # =====================================================
-    start_f, end_f = global_period
-
-    # json_real = {
-    #     prefix(event): {     # This can be changed to prefix(event).
-    #         "period": [
-    #             f"{frame_base}/{f:03d}.jpg"
-    #             for f in range(start_f, end_f + 1)
-    #         ]
-    #     }
-    # }
-    json_real = None
-    return json_all, json_real
-
-
-
-def summarize_events(events, res):
-    """
-    Input: events = ["skateboard_10", "skateboard_11", ...]
-    Output:events, single_periods, global_period
-    """
-    single_periods = {}
-    all_frames = []
-
-    for key in events:
-        frame_list = []
-        for path in res[key]["period"]:
-            f = int(os.path.splitext(os.path.basename(path))[0])
-            frame_list.append(f)
-
-        frame_list = sorted(frame_list)
-        single_periods[key] = frame_list
-        all_frames.extend(frame_list)
-
-    global_period = (min(all_frames), max(all_frames))
-
-    return events, single_periods, global_period
-
-import numpy as np
 
 def merge_events_strict(vid_name, keys, sim_new, threshold, safeguard=0.8, group_by_prefix=True):
     """
@@ -278,9 +192,7 @@ def merge_events_strict(vid_name, keys, sim_new, threshold, safeguard=0.8, group
                     Use a value below threshold (for example threshold=0.75, safeguard=0.5).
     """
     
-    # Assume a get_logger function is available.
-    # logger = get_logger(vid_name) 
-    # Use print here for demonstration; replace it with a logger as needed.
+    # Preserve clustering progress output.
     def log(msg):
         print(msg)
 
@@ -410,8 +322,6 @@ def merge_events_strict(vid_name, keys, sim_new, threshold, safeguard=0.8, group
 
     return clusters_all
 
-import os
-from collections import defaultdict
 
 def build_merged_event_json(clusters, res):
     """
@@ -484,114 +394,6 @@ def build_merged_event_json(clusters, res):
         merged_id += 1
 
     return merged_json
-
-def filter_clusters_by_length_and_dominant_prefix(clusters, merged_json):
-    """
-    clusters: List of event clusters (for example [['skateboard_2','skateboard_3'], ['running_1'], ...]).
-    merged_json: Output from build_merged_event_json().
-
-    Returns:
-        filtered_clusters —— Filtered event clusters.
-    """
-
-    # ========= 1) Remove events of length <= 3 =========
-    valid_clusters = []
-    for cluster in clusters:
-        # Find the corresponding merged event in merged_json.
-        # A merged_json key has the form skateboard_merged_1.
-        prefix = cluster[0].split("_")[0]
-
-        # Find the matching merged_x for this prefix.
-        merged_keys = [k for k in merged_json if k.startswith(prefix)]
-
-        if not merged_keys:
-            continue
-
-        # Assume one merged_x per prefix and use the first match.
-        merged_key = merged_keys[0]
-        period = merged_json[merged_key]["period"]
-
-        if len(period) > 3:
-            valid_clusters.append(cluster)
-        # Otherwise discard it because its duration is too short.
-
-    if not valid_clusters:
-        return []
-
-    # ========= 2) Count occurrences of each prefix =========
-    prefix_count = {}
-    for cluster in valid_clusters:
-        pref = cluster[0].split("_")[0]
-        prefix_count[pref] = prefix_count.get(pref, 0) + 1
-
-    # Find the most frequent prefix (anomalous action).
-    dominant_prefix = max(prefix_count, key=prefix_count.get)
-
-    # ========= 3) Keep only clusters matching dominant_prefix =========
-    filtered = [
-        c for c in valid_clusters
-        if c[0].split("_")[0] == dominant_prefix
-    ]
-
-    return filtered
-
-import os
-import shutil
-
-def rewrite_res_vehicle(res, vidname):
-    """
-    1. Rename the res keys:
-          car_x, cart_x, motorcycle_x
-       to vehicle_1, vehicle_2, ...
-    2. Rename the directories accordingly:
-       /crop/{vidname}/result/{old_key} → /crop/{vidname}/result/{new_key}
-
-    Return new_res without modifying the original res.
-    """
-
-    base_dir = f"{WORK_ROOT}/GroundingDINOresult/crop/{vidname}/result"
-    VEHICLE_SET = {"car", "cart", "motorcycle"}
-
-    new_res = {}
-    vehicle_counter = 1
-    rename_map = {}    # old → new
-
-    # ==== Step 1: Rename according to the res keys ====
-    for old_key, value in res.items():
-        prefix = old_key.split("_")[0]
-
-        if prefix in VEHICLE_SET:
-            new_key = f"vehicle_{vehicle_counter}"
-            vehicle_counter += 1
-        else:
-            new_key = old_key
-
-        new_res[new_key] = value
-        rename_map[old_key] = new_key
-
-    # ==== Step 2: Rename the corresponding directories ====
-    for old_key, new_key in rename_map.items():
-
-        if old_key == new_key:
-            continue  # Skip directories that do not need renaming.
-
-        old_folder = os.path.join(base_dir, old_key)
-        new_folder = os.path.join(base_dir, new_key)
-
-        if os.path.isdir(old_folder):
-            # If new_folder exists, remove or merge it first; here, remove the existing destination to avoid conflicts.
-            if os.path.exists(new_folder):
-                shutil.rmtree(new_folder)
-
-            shutil.move(old_folder, new_folder)
-            print(f"📁 Rename folder: {old_key} → {new_key}")
-        else:
-            print(f"⚠️ Folder not found (skip): {old_folder}")
-
-    print(f"✅ rewrite_res_vehicle({vidname}) completed with {vehicle_counter-1} vehicle events")
-
-    return new_res
-
 
 
 def clean_merged_events(merged_json, vid_name=None, clean_len=3):
@@ -683,8 +485,6 @@ def clean_merged_events(merged_json, vid_name=None, clean_len=3):
 
     return cleaned_json
 
-
-import os
 
 def clean_merged_events_continuity(merged_json, vid_name=None, clean_len=3):
     """
@@ -856,7 +656,6 @@ def clean_merged_events_continuity(merged_json, vid_name=None, clean_len=3):
     return cleaned_json
 
 
-
 def filter_short(evidence_map, group_by_prefix=True, clean_len=3):
     """
     Filter out events with at most 3 evidence items.
@@ -876,97 +675,25 @@ def filter_short(evidence_map, group_by_prefix=True, clean_len=3):
     else:
         return evidence_map
 # ==============================================================
-# 11. Main workflow (core processing).
+# 9. Main workflow (core processing).
 # ==============================================================
-from typing import Dict, Any, List, Set
 
-from typing import Dict, List, Set, Any
-
-def filter_cart_overlaps_by_path(evidence_map_dict: Dict[str, List[Any]]) -> Dict[str, List[Any]]:
-    """
-    Clean evidence_map based on overlapping paths.
-    
-    Core assumption: evidence_map_dict values (v) are path lists, i.e. {key: [path1, path2, ...]}.
-
-    Logic:
-    1. Collect all frame names recorded for target vehicles (bicycle, car, etc.).
-    2. Iterate over 'cart' records and remove entries whose frame names overlap with vehicles (preserving the remaining original paths).
-    3. Delete the key if a 'cart' record becomes empty.
-
-    Args:
-        evidence_map_dict (Dict[str, List[Any]]): Original record dictionary.
-
-    Returns:
-        Dict[str, List[Any]]: Cleaned record dictionary.
-    """
-    
-    target_prefixes = ['bicycle', 'vehicle', 'motorcycle', 'car']
-
-    # --- Helper: extract frame names for comparison ---
-    def extract_framename(path: str) -> str:
-        """Extract the frame name for comparison from a full path using the supplied delimiter logic."""
-        filename = path.split("/")[-1]
-        return filename.split("_")[0]
-    
-    # 1. First pass: collect frame names for all target vehicles.
-    all_vehicle_framenames: Set[str] = set()
-    
-    for key, paths in evidence_map_dict.items(): # paths is already List[str].
-        # Exclude 'cart' records.
-        if key.startswith('cart'):
-            continue
-        
-        # Check whether the key belongs to a target vehicle class.
-        if any(key.startswith(prefix) for prefix in target_prefixes):
-            # paths is the path list itself.
-            framenames = [extract_framename(path) for path in paths]
-            all_vehicle_framenames.update(framenames)
-            
-    # 2. Second pass: filter cart records.
-    filtered_map = evidence_map_dict.copy()
-    keys_to_delete: List[str] = []
-
-    for key, cart_paths in evidence_map_dict.items(): # cart_paths is the path list itself.
-        if key.startswith('cart'):
-            
-            new_cart_paths: List[str] = []
-            
-            for original_path in cart_paths:
-                framename = extract_framename(original_path)
-                
-                # Core logic: retain the original path if its frame name is not in the vehicle frame-name set.
-                if framename not in all_vehicle_framenames:
-                    new_cart_paths.append(original_path)
-            
-            # A. Update the record by assigning the new path list to the key.
-            filtered_map[key] = new_cart_paths
-            
-            # B. Check whether the record should be deleted.
-            if not new_cart_paths:
-                keys_to_delete.append(key)
-                
-    # 3. Final cleanup.
-    for key in keys_to_delete:
-        del filtered_map[key]
-        
-    return filtered_map
 
 def EMR(result_root, vid_name, version, mem_path, threshold = 0.9, folder=None):
     logger = get_logger(vid_name)
     group_by_prefix = True
     # ======== memory json ========
     try:
-        res = json.load(open(mem_path))
+        with open(mem_path) as memory_file:
+            res = json.load(memory_file)
     except:
         return
-    # res = rewrite_res_vehicle(res, vid_name)
     
     # ======== Evidence root directory ========
     base_folder = f"{result_root}/{vid_name}/{version}"
 
     # ======== 1. Collect all evidence images ========
     evidence_map = collect_all_res_evidence(res, base_folder)
-    # evidence_map = filter_cart_overlaps_by_path(evidence_map)
 
     evidence_map = filter_short(evidence_map, group_by_prefix=group_by_prefix, clean_len=2)
     # ======== 2. Average CLIP features ========
@@ -975,52 +702,20 @@ def EMR(result_root, vid_name, version, mem_path, threshold = 0.9, folder=None):
     # ======== 3. Visual similarity matrix ========
     keys, sim_matrix = compute_similarity_matrix(feat_dict)
 
-    # ======== 4. Center-frame matrix ========
-    center_map = {k: get_center_frame(res[k]["period"]) for k in keys}
-    N = len(keys)
-    center_dist = np.zeros((N, N), int)
-
-    for i in range(N):
-        for j in range(N):
-            center_dist[i, j] = abs(center_map[keys[i]] - center_map[keys[j]])
-
-    # ======== 5. Event lengths ========
-    # event_length = {k: get_event_length(res[k]["period"]) for k in keys}
-
-    # ======== 6. Fused similarity ========
+    # ======== 4. Fused similarity ========
     sim_new, decay = fuse_similarity(sim_matrix, keys, res, sigma=50)
 
-    # ======== 7. Remove events based on threshold (pairs are no longer used) ========
+    # ======== 5. Merge eligible events ========
 
     clusters = merge_events_strict(vid_name, keys, sim_new, threshold=0.85, group_by_prefix=group_by_prefix)
     print(clusters)
     merged_json = build_merged_event_json(clusters, res)
 
-    # json.dump(merged_json, open("merged_events.json","w"), indent=2)
     cleaned_json = clean_merged_events(merged_json, vid_name, clean_len=3)
-    json.dump(cleaned_json, open(f"{folder}/emr_memory_{vid_name}_{version}.json","w"), indent=2)
+    with open(f"{folder}/emr_memory_{vid_name}_{version}.json", "w") as output_file:
+        json.dump(cleaned_json, output_file, indent=2)
 
 
     new_cleaned_json = clean_merged_events_continuity(merged_json, vid_name, clean_len=3)
-    json.dump(new_cleaned_json, open(f"{folder}/emr_new_2_memory_{vid_name}_{version}.json","w"), indent=2)
-
-    # with open(f'{folder}/real_test_{version}.json', "w") as f:
-    #     json.dump(
-    #         json_real,
-    #         f,
-    #         indent=2
-    #     )
-
-
-# # ==============================================================
-# # 12. Main entry point.
-# # ==============================================================
-# if __name__ == "__main__":
-#     from logger import setup_logger, get_logger
-#     VID_NAME = '01_0015'
-#     VERSION = 'v10'
-#     mem_path = f"/path/to/your/peer_vad_workspace/resource/result/{VID_NAME}/original_memory_{VID_NAME}_{VERSION}.json"
-#     logger, log_file = setup_logger(VID_NAME, VERSION)
-
-#     EMR(vid_name = VID_NAME, version=VERSION, mem_path=mem_path, 
-#         threshold = 0.5, folder=f"/path/to/your/peer_vad_workspace/resource/result/{VID_NAME}")
+    with open(f"{folder}/emr_new_2_memory_{vid_name}_{version}.json", "w") as output_file:
+        json.dump(new_cleaned_json, output_file, indent=2)

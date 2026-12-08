@@ -79,35 +79,6 @@ class PortabilityTests(unittest.TestCase):
         self.assertTrue(all(Path(c["cwd"]).resolve() == ROOT for c in commands))
         self.assertTrue(all("7" in c["args"] for c in commands))
 
-    def test_missing_email_credentials_never_connect(self):
-        for filename in ["utils.py", "selfcheck700.py"]:
-            with self.subTest(filename=filename):
-                send = source_function(filename, "send_email", {"os": os})
-                with mock.patch.dict(os.environ, {}, clear=True), mock.patch("smtplib.SMTP_SSL") as smtp:
-                    with self.assertRaises(RuntimeError):
-                        send("Offline notification check")
-                    smtp.assert_not_called()
-
-    def test_configured_email_uses_only_the_mocked_transport(self):
-        send = source_function("utils.py", "send_email", {"os": os})
-        with mock.patch.dict(os.environ, {
-            "PEER_VAD_SMTP_USERNAME": "sender@example.com", "PEER_VAD_SMTP_PASSWORD": "test-only",
-            "PEER_VAD_SMTP_RECIPIENT": "recipient@example.com",
-        }, clear=True), mock.patch("smtplib.SMTP_SSL") as smtp:
-            send("Offline notification check")
-            server = smtp.return_value.__enter__.return_value
-            server.login.assert_called_once_with("sender@example.com", "test-only")
-            self.assertEqual(server.sendmail.call_args.args[:2], ("sender@example.com", ["recipient@example.com"]))
-
-    def test_empty_email_recipient_defaults_to_sender(self):
-        send = source_function("utils.py", "send_email", {"os": os})
-        with mock.patch.dict(os.environ, {
-            "PEER_VAD_SMTP_USERNAME": "sender@example.com", "PEER_VAD_SMTP_PASSWORD": "test-only",
-            "PEER_VAD_SMTP_RECIPIENT": "",
-        }, clear=True), mock.patch("smtplib.SMTP_SSL") as smtp:
-            send("Offline notification check")
-            server = smtp.return_value.__enter__.return_value
-            self.assertEqual(server.sendmail.call_args.args[1], ["sender@example.com"])
 
     def test_grounding_paths_remain_single_arguments_and_failures_surface(self):
         sys.path.insert(0, str(ROOT))

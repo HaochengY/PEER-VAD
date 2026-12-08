@@ -10,9 +10,9 @@
 
 ## Included in this cleanup
 
-English comments, docstrings, prompts and messages; environment-based paths; publication/citation metadata; a direct dependency inventory; removal of embedded notification credentials; a portable launcher; and restoration of the modular runner's CLI. Numeric research thresholds and algorithm branches have not been retuned.
+English source text, portable paths and launchers, publication/citation metadata, explicit module imports, and removal of unused development code. The supported pipeline is anchor generation followed by the modular runner. Research thresholds and effective algorithm decisions have not been retuned.
 
-An existing mailbox authorization credential was present in public source. It is removed from current files and replaced with environment variables. Removal from current files does not revoke it or erase earlier Git history; the mailbox owner must revoke the old credential.
+Historical commits contain a mailbox authorization credential. Current source contains neither notification code nor embedded credentials; the unused mail helpers have been removed. The mailbox owner must still revoke the old credential, because deleting current files does not invalidate earlier secrets.
 
 ## Highest-priority missing materials
 
@@ -32,16 +32,18 @@ An existing mailbox authorization credential was present in public source. It is
 
 These issues are separate from language/path cleanup. Fix and test them before claiming an end-to-end reproducible release.
 
-0. **Import-time private asset requirement:** `checker.py` unconditionally reads `WORK_ROOT/test_speed_error.json` at import. That file is not supplied, and the runner's `--speed_dict` option does not override this separate legacy global. Lazy, explicit resource initialization is needed.
 1. **Unbound exception names:** handlers in `model/logic_flow.py::eval_frame_for_action` use bare `except:` then interpolate `e`, which is not bound there. Error handling can fail again.
 2. **Uninitialized score field:** `model/logic_flow.py` reads `scores.real_vqa_conf`; `ExpertScores` does not initialize it, and VQA assigns it only after a successful inference path.
 3. **Crop-frame parsing:** `model/logic_flow.py::get_last_evidence` uses the last numeric crop-name component. `339_2_dino_people.jpg` becomes frame 2, while tracking uses the first component, 339.
 4. **Ignored threshold:** active `EMR` accepts `threshold` but passes fixed `0.85` into aggregation. Confirm the original experiment setting rather than silently retuning it.
-5. **Import-time model loading:** `emr.py` calls `clip.load` during import; this can initialize or download weights. Make initialization explicit for clean-environment testing.
-6. **Legacy interface mismatches:** `main.py` calls `EMR` without required `result_root`; `selfcheck700.py` calls `usr` with two arguments although its active definition accepts one. Legacy logger calls also require review against the current four-argument interface.
-7. **Evaluation alignment:** `utils.py::evaluate_vad_results` pads/truncates arrays to reference lengths. Explicit frame-ID joins and a shared prediction schema are needed to establish correspondence.
-8. **Custom grounding dependency:** a crop-producing adapter is still required. This cleanup switches grounding calls to checked argument lists, preserving paths containing spaces/braces and preventing command failures from being cached as genuine empty detections.
-9. **Legacy inputs:** older scripts reference `file_list.npy` and development memory/speed files not included in the repository. They are not interchangeable with the released video lists without an explicit adapter.
+5. **Evaluation alignment:** `utils.py::evaluate_vad_results` pads/truncates arrays to reference lengths. Explicit frame-ID joins and a shared prediction schema are needed to establish correspondence.
+6. **Custom grounding dependency:** a crop-producing adapter is still required. This cleanup switches grounding calls to checked argument lists, preserving paths containing spaces/braces and preventing command failures from being cached as genuine empty detections.
+
+## Removed development artifacts
+
+The old monolithic runners, repeated checker/rollback helpers, import-only or empty placeholder modules, temporary CSV, unused notification helpers, commented experiments, no-op frame filters, and unused EMR post-processing variants have been removed. The modern detector, bidirectional propagation, event tracking, active event-refinement implementations, frame lists, evaluation functions, and current CLI remain.
+
+All shared imports now name their actual dependencies. In particular, importing the Qwen helpers no longer pulls in old runners, checker globals, or an unrelated speed JSON. The CLIP encoder loads lazily on first feature extraction. Both active EMR output files and all original numeric thresholds are retained.
 
 ## Paper-to-code questions
 
@@ -57,4 +59,4 @@ These are questions about reproducibility evidence and version correspondence; t
 
 ## Validation boundary
 
-Checks cover Python/shell syntax, English/private-path scans, isolated path/CLI behavior, and mocked notifications. They do not load checkpoints, contact SMTP, or reproduce benchmark metrics. Full validation requires the missing resources and a documented experiment environment.
+Checks cover syntax, path/CLI behavior, module imports without private files, cache and tracking behavior, and mocked model/refinement calls. They do not load real checkpoints or reproduce benchmark metrics. Full validation requires the missing resources and a documented experiment environment.

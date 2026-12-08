@@ -4,7 +4,6 @@ import numpy as np
 import re
 import os
 import json
-import sys
 from tqdm import tqdm
 
 
@@ -95,8 +94,6 @@ def generate_sampled_predictions(
                 sample_stats = {vid: 0 for vid in sota_df["vid"].unique()}
     else:
         for vid, sub in sota_df.groupby("vid"):
-            if vid == '12_0173':
-                pass
             frames = sample_frames_by_cumsum(sub, ratio, model_name)
             sample_stats[vid] = len(frames)
             sampled.extend(frames)
@@ -147,8 +144,6 @@ def _get_tags_from_answer(row):
             ans = ans.replace("cart", "") # Special handling
         elif any(x in thing for x in ['tricycle']):
             tags.append("car")
-        # else:
-            # print("🔍 Unclassified object:", thing) # For debugging
 
     # 🎯 1. Vehicle classes (additional matches over the full answer)
     # (a) Skateboard/scooter
@@ -245,38 +240,6 @@ def generate_benchmark_memory_json(
 
 
 # ====================================
-# Direct-run mode (used when no CLI arguments are supplied)
-# ====================================
-
-def run_direct():
-    print("⚡ Running Direct mode (no command-line arguments)")
-
-    model_name = "AR"
-    version = "1"
-    dataset = 'Ped2'
-
-    df_final, stats = generate_sampled_predictions(
-        dataset=dataset,
-        sota_csv_path=f"{BASELINE_ROOT}/{dataset}/{dataset}_merged_sota.csv",
-        caption_path=f"{BASELINE_ROOT}/{dataset}/{dataset}_caption.csv",
-        model_name=model_name,
-        ratio=0.1,
-    )
-
-    out_csv = f"{WORK_ROOT}/sota_sampled/{model_name}_{dataset}.csv"
-    os.makedirs(os.path.dirname(out_csv), exist_ok=True)
-    df_final.to_csv(out_csv, index=False)
-    print(f"📄 Direct-mode CSV output: {out_csv}")
-
-    generate_benchmark_memory_json(
-        input_csv_path=out_csv,
-        benchmark_name=model_name,
-        version=version,
-        dataset=dataset
-
-    )
-
-# ====================================
 # CLI entry point
 # ====================================
 
@@ -318,7 +281,4 @@ def main_cli():
 # ====================================
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        main_cli()         # 👉 Arguments supplied → CLI
-    else:
-        run_direct()       # 👉 No arguments → direct run
+    main_cli()

@@ -9,20 +9,19 @@ def get_frame_idx(path):
     try:
         if not path:
             return -1
-            
+
         # 1. Get the filename: '339_2_dino_people.jpg'
         filename = path.split('/')[-1]
-        
+
         # 2. Remove the extension: '339_2_dino_people'
         name_no_ext = filename.split('.')[0]
-        
+
         # 3. Split on underscores and take the first element: ['339', '2', 'dino', 'people'] -> '339'
         # Note: the index was changed to [0].
         frame_str = name_no_ext.split('_')[0]
-        
+
         return int(frame_str)
-    except Exception as e:
-        # print(f"Failed to parse the frame number: {path}, {e}")
+    except Exception:
         return -1
 
 class TrackState:
@@ -31,15 +30,15 @@ class TrackState:
     Maintain multiple possible identity sequences with time-based expiration (TTL).
     """
     def __init__(self, action, patience=10, max_queues=20, max_gap=30, memory_manager=None):
-        self.anchor_path = None      
-        self.candidates = []         
-        self.max_queues = max_queues 
+        self.anchor_path = None
+        self.candidates = []
+        self.max_queues = max_queues
         self.action = action
         self.memory_manager = memory_manager
-        
+
         # Maximum allowed gap in frames.
         # A candidate expires when the current frame minus its last frame exceeds max_gap.
-        self.max_gap = max_gap 
+        self.max_gap = max_gap
 
     @property
     def is_tracking(self):
@@ -53,7 +52,7 @@ class TrackState:
         raw_patience = math.sqrt(current_len)
         val = int(round(raw_patience))
         return max(2, min(val, 10))
-    
+
     def initialize(self, path):
         if path and os.path.exists(path):
             self.anchor_path = path
@@ -69,12 +68,11 @@ class TrackState:
             if path in queue:
                 return True
         return False
-    
+
     def get_candidate_heads(self):
         return [(i, queue[-1]) for i, queue in enumerate(self.candidates)]
-    
+
     def get_anchor_info(self):
-        # (The original logic is unchanged; details are omitted for brevity.)
         if not self.anchor_path or not self.memory_manager:
             return None, 0
         anchor_basename = os.path.basename(self.anchor_path)
@@ -109,8 +107,7 @@ class TrackState:
         # The gap > 1 guard tolerates anomalous gaps caused by parsing failures.
         # A gap greater than self.max_gap exceeds the allowed interruption.
         if 1 < gap > self.max_gap:
-            # print(f"⚠️ [Expiration cleanup] Candidate queue {idx} (Last: {last_frame}) is too far from current frame {current_frame} (Gap: {gap}); removed.")
-            
+
             # This stale queue matches visually but is inconsistent in time.
             # Remove the queue and return None to indicate a failed match.
             # The caller will then fall back to create_new_candidate.
@@ -119,14 +116,14 @@ class TrackState:
 
         # 3. Append normally.
         self.candidates[idx].append(path)
-        
+
         # 👑 Check whether this candidate can replace the anchor.
         if len(self.candidates[idx]) >= self.patience:
             winners = list(self.candidates[idx])
             self.anchor_path = winners[-1]
-            self.candidates = [] 
-            return winners 
-        
+            self.candidates = []
+            return winners
+
         return None
 
     # =========================================================
@@ -146,14 +143,13 @@ class TrackState:
         for queue in self.candidates:
             if not queue: continue
             last_frame = get_frame_idx(queue[-1])
-            
+
             # Keep the queue if parsing failed or the gap is within the allowed range.
             if last_frame == -1 or (current_frame - last_frame <= self.max_gap):
                 valid_candidates.append(queue)
             else:
-                pass 
                 print(f"🧹 [Cleanup] Removing expired candidate (Last: {last_frame}, Curr: {current_frame})")
-        
+
         self.candidates = valid_candidates
 
     def create_new_candidate(self, path):
@@ -166,9 +162,6 @@ class TrackState:
 
         # 2. Enforce the maximum queue count; if still full after cleanup, evict the oldest queue.
         if len(self.candidates) >= self.max_queues:
-            self.candidates.pop(0) 
-            
-        self.candidates.append([path])
+            self.candidates.pop(0)
 
-    def clear_all(self):
-        self.candidates = []
+        self.candidates.append([path])

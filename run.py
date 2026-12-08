@@ -61,7 +61,6 @@ if __name__ == "__main__":
     os.environ["PEER_VAD_DATA_ROOT"] = args.base_dir
 
 import json
-import os
 import time
 import torch
 import pandas as pd
@@ -86,8 +85,6 @@ from emr import EMR
 from utils import evaluate_video
 from ultralytics import YOLO
 # ==== Global configuration ====
-
-
 
 
 def load_models():
@@ -158,10 +155,6 @@ if __name__ == "__main__":
     # 🎬 Main video-processing loop
     # ==========================================
     for VID_NAME in vid_list:
-        # Debug filter
-        if VID_NAME not in ["01_0141"]: 
-            # continue
-            pass
         # Skip videos that have already been processed
         if VID_NAME in vid_df['vid_name'].tolist():
             print(f"⏭️ {VID_NAME} existed, skipping.")
@@ -212,10 +205,7 @@ if __name__ == "__main__":
             process_unknown(anchor_memory, method='all') # Preprocess unknown labels
 
             # --- D. MMG stage (Multi-modal Memory Generation) ---
-            # Check for existing results when resuming
-            if os.path.exists(memory_manager.memory_path) and False: # Set to False to force a new run
-                logger.info("✅ MMG result exists, skipping generation.")
-            elif mmg:
+            if mmg:
                 logger.info("⚡ Starting MMG Rollback Process...")
                 
                 # Iterate over anchor frames
@@ -283,16 +273,15 @@ if __name__ == "__main__":
                         )
 
             # --- E. EMR stage (Evolutionary Memory Refinement) ---
-            if True:
-                logger.info("🧹 Starting EMR Cleaning...")
-                # EMR receives paths so that its refinement logic remains independent.
-                EMR(result_root=f"{CONFIG['result_root']}/{benchmark}",
-                    vid_name=VID_NAME, 
-                    version=VERSION, 
-                    mem_path=memory_manager.memory_path, # Use the path supplied by the memory manager
-                    threshold=0.5, 
-                    folder=memory_manager.save_dir
-                )
+            logger.info("🧹 Starting EMR Cleaning...")
+            # EMR receives paths so that its refinement logic remains independent.
+            EMR(result_root=f"{CONFIG['result_root']}/{benchmark}",
+                vid_name=VID_NAME,
+                version=VERSION,
+                mem_path=memory_manager.memory_path, # Use the path supplied by the memory manager
+                threshold=0.5,
+                folder=memory_manager.save_dir
+            )
 
             # --- F. Evaluate and record results ---
             duration = time.time() - start_time
@@ -308,15 +297,6 @@ if __name__ == "__main__":
                 mode=CONFIG["clean_mode"]         # Use the refinement mode
             )
 
-            # _, _ , auc_new_final = evaluate_video(
-            #     config=CONFIG,                  # Pass the complete configuration dictionary
-            #     vid_name=VID_NAME,
-            #     duration=duration,
-            #     STATS=STATS,
-            #     version=CONFIG["version_suffix"], # Use the version suffix
-            #     mode='emr_new_2'        # Use the refinement mode
-            # )
-                        
             # Compute the relative improvement
             imp_val = (auc_final - auc_base) / auc_base if auc_base > 1e-6 else 0.0
             
@@ -342,7 +322,6 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"❌ Error processing {VID_NAME}:")
             traceback.print_exc()
-            # Optional: send an alert email
             time.sleep(30) # Pause before continuing
 
     # --- G. Global evaluation ---

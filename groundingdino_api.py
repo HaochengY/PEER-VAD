@@ -32,7 +32,6 @@ def invoke_grounding(img_path, query, save_name, output_dir):
     )
 
 def run_grounding(img_path, VID_NAME, CROP_DIR, STATS, frame_name, qs="Person", appearance="anomaly"):
-    # clear_crop_dir()
     logger = get_logger(VID_NAME)
 
     # 1. Define the cache directory before it is used below.
@@ -54,17 +53,10 @@ def run_grounding(img_path, VID_NAME, CROP_DIR, STATS, frame_name, qs="Person", 
         except Exception as e:
             logger.warning(f"Failed to read no_detection_cache: {e}")
 
-    # Grounding paths and arguments are handled by invoke_grounding.
     frame_evidence_dir = os.path.join(CROP_DIR, appearance)
     os.makedirs(frame_evidence_dir, exist_ok=True)
     
-    logger.debug(f"Trying to find cache from track folder: {frame_evidence_dir}")
-    logger.debug(f"No cache from track folder: {frame_evidence_dir}")
-    
     crop_name = qs.lower()
-    # The temporary evidence directory has already been defined above.
-    
-    logger.debug(f"Trying to find all cache from track folder: {tmp_frame_evidence_dir}")
     cached_img = []
     
     # Check for positive cached detections from previous attempts.

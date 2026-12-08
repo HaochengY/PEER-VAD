@@ -8,7 +8,6 @@ torchvision
 transformers
 accelerate
 ultralytics
-matplotlib
 scikit-learn
 tqdm
 # The import named "clip" is OpenAI CLIP, not the unrelated PyPI package.

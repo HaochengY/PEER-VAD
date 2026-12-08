@@ -1,13 +1,14 @@
-from utils import *
-from groundingdino_api import *
-from model.checker import *
-import re
-import itertools
-from logger import get_logger
-import traceback
 import os
 import re
-from model.decision_engine import *
+
+from logger import get_logger
+from model.decision_engine import (
+    ExpertScores,
+    run_expert_physics,
+    run_expert_vqa,
+    run_expert_yolo,
+)
+from utils import find_last_frame, find_next_frame
 
 def normalize_action(action: str):
     """
@@ -77,12 +78,8 @@ def get_last_evidence(result_root, video_id, frame_name, action):
         return None
 
     # 4. Find the fid nearest to base.
-    fid_best, fpath_best = min(candidates, key=lambda x: abs(x[0] - base))
-    if 'yolo' in fpath_best:
-        pass
+    _, fpath_best = min(candidates, key=lambda x: abs(x[0] - base))
     return fpath_best
-
-
 
 def eval_frame_for_action(
     dataset,
@@ -104,25 +101,22 @@ def eval_frame_for_action(
         # (For strict application logic, return directly here and let the caller handle it.)
         cached_result['cache'] = True
         return cached_result
-    frame_evidence_dir = os.path.join(CROP_DIR, appearance)
 
     # 1. Initialize the scorecard.
     scores = ExpertScores()
-    if frame_name == '275':
-        pass
 
     is_anomaly = False
     reason = 'No Expert Triggered'
     # ====================================================
     if action in ["skateboard"]:
         try:
-            run_expert_yolo(action, prev_path, detector, 
+            run_expert_yolo(action, prev_path, detector,
                             VID_NAME, CROP_DIR, logger, scores)
         except:
             logger.warning(f"[YOLO] Detection failed in vehicle: {e}")
         try:
-            run_expert_vqa(dataset, action, prev_path, frame_name, appearance, 
-                           detector, state, 
+            run_expert_vqa(dataset, action, prev_path, frame_name, appearance,
+                           detector, state,
                            VID_NAME, CROP_DIR, STATS, logger, scores)
         except Exception as e:
             logger.warning(f"[VQA] Detection failed in skateboard: {e}")
@@ -130,17 +124,11 @@ def eval_frame_for_action(
         if scores.vqa_conf > 0.7:
             is_anomaly = True
             reason = f"🚨 [VQA] Skateboard detected with high confidence {scores.vqa_conf}"
-        # else:
-        #     if scores.yolo_conf > 0.3:
-        #         is_anomaly = True
-        #         reason = f"🚨 [YOLO] Skateboard detected with high confidence {scores.yolo_conf}"
-
-
 
     elif action in ["cart"]:
         try:
-            run_expert_vqa(dataset, action, prev_path, frame_name, appearance, 
-                           detector, state, 
+            run_expert_vqa(dataset, action, prev_path, frame_name, appearance,
+                           detector, state,
                            VID_NAME, CROP_DIR, STATS, logger, scores)
         except Exception as e:
             logger.warning(f"[VQA] Detection failed in cart: {e}")
@@ -150,18 +138,18 @@ def eval_frame_for_action(
 
     elif action in ["vehicle", "car", "motorcycle"]:
         try:
-            run_expert_yolo(action, prev_path, detector, 
+            run_expert_yolo(action, prev_path, detector,
                             VID_NAME, CROP_DIR, logger, scores)
         except:
             logger.warning(f"[YOLO] Detection failed in vehicle: {e}")
         try:
-            run_expert_physics(dataset, action, prev_path, frame_name, detector, 
+            run_expert_physics(dataset, action, prev_path, frame_name, detector,
                                VID_NAME, CROP_DIR, logger, scores)
         except:
             logger.warning(f"[Physics] Detection failed in vehicle: {e}")
         try:
-            run_expert_vqa(dataset, action, prev_path, frame_name, appearance, 
-                           detector, state, 
+            run_expert_vqa(dataset, action, prev_path, frame_name, appearance,
+                           detector, state,
                            VID_NAME, CROP_DIR, STATS, logger, scores)
         except Exception as e:
             logger.warning(f"[VQA] Detection failed in vehicle: {e}")
@@ -184,30 +172,27 @@ def eval_frame_for_action(
                     is_anomaly = True
                     reason = f"🚨 [VQA] {action} detected with confidence {scores.vqa_conf}."
 
-
-
-
     elif action in ["bicycle"]:
         try:
-            run_expert_yolo(action, prev_path, detector, 
+            run_expert_yolo(action, prev_path, detector,
                             VID_NAME, CROP_DIR, logger, scores)
         except Exception as e:
             logger.warning(f"[YOLO] Detection failed in vehicle: {e}")
 
         try:
-            run_expert_physics(dataset, action, prev_path, frame_name, detector, 
+            run_expert_physics(dataset, action, prev_path, frame_name, detector,
                                VID_NAME, CROP_DIR, logger, scores)
         except Exception as e:
             logger.warning(f"[Physics] Detection failed in vehicle: {e}")
 
         try:
-            run_expert_vqa(dataset, action, prev_path, frame_name, appearance, 
-                           detector, state, 
+            run_expert_vqa(dataset, action, prev_path, frame_name, appearance,
+                           detector, state,
                            VID_NAME, CROP_DIR, STATS, logger, scores)
         except Exception as e:
             logger.warning(f"[VQA] Detection failed in cart: {e}")
         if dataset == 'shanghaitech':
-            vqa_ts = 0.7 
+            vqa_ts = 0.7
             yolo_ts = 0.3
         elif dataset == 'Ped2':
             vqa_ts = 0.6
@@ -215,7 +200,6 @@ def eval_frame_for_action(
 
         else:
             vqa_ts = 0
-
 
         if scores.yolo_conf > yolo_ts or scores.vqa_conf > 0.7 or scores.real_vqa_conf > vqa_ts:
             if scores.is_static:
@@ -229,14 +213,14 @@ def eval_frame_for_action(
 
     elif action in ['posture',"running", "jumping", "fighting"]:
         try:
-            run_expert_physics(dataset, action, prev_path, frame_name, detector, 
+            run_expert_physics(dataset, action, prev_path, frame_name, detector,
                                VID_NAME, CROP_DIR, logger, scores)
         except:
             logger.warning(f"[Physics] Detection failed in human action: {e}")
         try:
             action = 'posture'
-            run_expert_vqa(dataset, action, prev_path, frame_name, appearance, 
-                           detector, state, 
+            run_expert_vqa(dataset, action, prev_path, frame_name, appearance,
+                           detector, state,
                            VID_NAME, CROP_DIR, STATS, logger, scores)
         except Exception as e:
             logger.warning(f"[VQA] Detection failed in human action: {e}")
@@ -251,14 +235,14 @@ def eval_frame_for_action(
 
     elif action in ["segway"]:
         try:
-            run_expert_physics(dataset, action, prev_path, frame_name, detector, 
+            run_expert_physics(dataset, action, prev_path, frame_name, detector,
                                VID_NAME, CROP_DIR, logger, scores)
         except:
             logger.warning(f"[Physics] Detection failed in human action: {e}")
 
         try:
             run_expert_vqa(dataset, action, prev_path, frame_name, appearance,
-                            detector, state, 
+                            detector, state,
                             VID_NAME, CROP_DIR, STATS, logger, scores)
         except Exception as e:
             logger.warning(f"[VQA] Detection failed in segway: {e}")
@@ -266,8 +250,6 @@ def eval_frame_for_action(
         if scores.vqa_conf > 0.7:
             is_anomaly = True
             reason = f"🚨 [VQA] Segway detected with high confidence {scores.vqa_conf}"
-        else:
-            pass
     if is_anomaly:
         action = scores.detected_type
 
@@ -281,7 +263,7 @@ def eval_frame_for_action(
 
         # Prefer current evidence; otherwise retain previous-frame evidence to preserve the tracking chain.
         "prev_evidence": scores.evidence if scores.evidence else (state.anchor_path if state.is_tracking else None),
-        
+
         # Debug information for inspecting each expert score with print.
         "debug": {
             "yolo": scores.yolo_conf,
@@ -293,15 +275,13 @@ def eval_frame_for_action(
     detector.cache_result(frame_name, action, result_dict)
     return result_dict
 
-
-
 def rollback_for_action(
     dataset,
-    detector,          
-    memory_manager,    
+    detector,
+    memory_manager,
     direction,
     action,
-    cur_action,        
+    cur_action,
     appearance,
     img_path,
     VID_NAME,
@@ -319,19 +299,18 @@ def rollback_for_action(
     """
     logger = get_logger(VID_NAME)
     current_path = img_path
-    missed_frames = []
-    
+
     # === Initialize the anchor key ===
     # Use the supplied cur_action as the initial anchor if it already exists in Memory.
     # Otherwise use None and create an anchor after the first successful detection.
     cur_anchor_key = cur_action if (cur_action and cur_action in memory_manager.memory) else None
-    
+
     fail_count = 0
 
     # === Initialize and restore global state ===
     # 1. Try to retrieve the last confirmed evidence from global_state.
     last_confirmed_evidence = global_state.anchor_path if global_state.is_tracking else prev_evidence
-    
+
     # 2. If global_state is empty, try initializing it from prev_evidence.
     if not global_state.is_tracking:
         if prev_evidence and isinstance(prev_evidence, str) and os.path.exists(prev_evidence):
@@ -357,10 +336,8 @@ def rollback_for_action(
         # ---------------------------------------------------------
         if direction == 'backward':
             prev_path = current_path if step == 0 else find_last_frame(current_path)
-            symbol = "↩️"
         else:
             prev_path = current_path if step == 0 else find_next_frame(current_path)
-            symbol = "↪️"
 
         if not prev_path:
             logger.info("🛑 End of video sequence reached.")
@@ -368,7 +345,6 @@ def rollback_for_action(
 
         # Get the frame name for logging and detection.
         frame_name = prev_path.split("/")[-1].split(".")[0]
-        # logger.info(f"{symbol} step {step+1}: {frame_name} (Anchor: {cur_anchor_key})")
 
         # ---------------------------------------------------------
         # 2. Call Eval to detect the current frame.
@@ -385,10 +361,9 @@ def rollback_for_action(
             STATS=STATS,
             state=global_state
         )
-        
+
         detect_flag = result["s_action"]
         current_frame_evidence_list = result["prev_evidence"]
-        cache_hit = result.get("cache", False)
         new_action = result["action"]
 
         # ---------------------------------------------------------
@@ -397,42 +372,19 @@ def rollback_for_action(
         if new_action != action:
             logger.info(f"🔀 Action changed: {action} -> {new_action}. Resetting anchor.")
             action = new_action
-            # When the action changes, clear the invalid old anchor to trigger creation.
-            # cur_anchor_key = None 
 
         # ---------------------------------------------------------
         # 4. Handle successful detection (hit).
         # ---------------------------------------------------------
-        # 4. Handle successful detection.
         if detect_flag:
-            if missed_frames: missed_frames.clear()
-            
+
             # Support both single images and image batches.
             if not isinstance(current_frame_evidence_list, list):
                 current_frame_evidence_list = [current_frame_evidence_list]
 
             # Iterate over the evidence.
-            for i, evidence in enumerate(current_frame_evidence_list):
-                
-                # --- A. Determine the arguments for upload ---
-                
-                # Default: try merging into the current anchor.
-                target_preferred_key = cur_anchor_key
-                target_force_new = False
-                
-                # Special case: the second and subsequent batch elements (i > 0)
-                # must follow the anchor created by element 0 without forcing a new event.
-                if i > 0:
-                    target_preferred_key = cur_anchor_key # Use the newly updated anchor.
-                    target_force_new = False
-                else:
-                    # For element 0 (or a single image):
-                    # With no anchor (None) and no cache hit, this is a new sequence; MemoryManager should create an event.
-                    # MemoryManager CASE 1 handles None automatically, so force_new=False is sufficient here.
-                    # An explicit external reset could require force_new=True; no such signal is present here.
-                    # Simply pass cur_anchor_key, which may be None.
-                    pass
-                
+            for evidence in current_frame_evidence_list:
+                # Follow the current anchor, including updates made by prior batch elements.
                 # Path correction logic (unchanged).
                 temp_path = prev_path
                 try:
@@ -445,31 +397,26 @@ def rollback_for_action(
 
                 # --- B. Call Upload (core operation) ---
 
-                actual_key, stop_flag, _, status = memory_manager.upload(
+                actual_key, _, _, _ = memory_manager.upload(
                     img_name=temp_path,
                     evidence_path=evidence,
                     action=action,
-                    preferred_key=target_preferred_key, # Pass the desired anchor.
-                    force_new=target_force_new
+                    preferred_key=cur_anchor_key,
+                    force_new=False
                 )
-                
+
                 # --- C. Update the anchor from the Upload result ---
                 # Whether status is MERGED, NEW_NO_ANCHOR, or NEW_TOLERANCE,
                 # actual_key is the final destination for this frame.
                 # Always update the anchor so the next frame or iteration can continue the sequence.
-                
+
                 if cur_anchor_key != actual_key:
-                    # Optionally log anchor changes.
-                    # logger.info(f"⚓ Anchor Update: {cur_anchor_key} -> {actual_key} [{status}]")
                     cur_anchor_key = actual_key
-                
-                if stop_flag:
-                    pass
 
             # Update the state.
             if current_frame_evidence_list:
                 last_confirmed_evidence = current_frame_evidence_list[-1]
-            
+
             fail_count = 0
             current_path = prev_path
             continue
@@ -477,15 +424,14 @@ def rollback_for_action(
         # 5. Handle detection failure.
         else:
             fail_count += 1
-            missed_frames.append(prev_path)
             current_path = prev_path
-            
+
             logger.info(f"❌ Miss streak: {fail_count}/{max_fail_streak}")
-            
+
             if fail_count >= max_fail_streak:
                 logger.info(f"🛑 Streak failed. Stopping.")
                 break
-            
+
             # There is no need to clear cur_anchor_key here.
             # Retain it so the next successful detection can merge into it (MERGED).
             # If the gap is too long, upload handles it through CASE 4 (NEW_TOLERANCE).

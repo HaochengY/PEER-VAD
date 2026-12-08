@@ -10,7 +10,7 @@ Haocheng Yang, Mingjie Sun, Yupei Wu, and Eng Gee Lim.
 ## News
 
 - **2026-11-09:** The paper became available online in the ACM Digital Library.
-- **2026-12-08:** English source text, portable path configuration, and verified publication/citation information.
+- **2026-12-08:** English source text, portable path configuration, verified publication/citation information, and removal of unused development entry points.
 - **2026-07:** PEER-VAD was accepted at ACM Multimedia 2026.
 
 The online date is verified against the [official Crossref record](https://api.crossref.org/works/10.1145/3767308.3835130). Crossref separately lists 2026-11-10 as the print publication date.
@@ -33,7 +33,6 @@ The source retains development names such as MMG and EMR. This is a **research c
 | `groundingdino_api.py` | Adapter for a separately supplied crop-producing GroundingDINO script. |
 | `qwen_api.py` | Visual question answering and Yes/No probability helpers. |
 | `utils.py`, `logger.py` | Evaluation, file operations, and logging helpers. |
-| `main.py`, `selfcheck700.py`, `huisu.py` | Earlier experimental entry points and helper implementations. |
 | `Ped2_vidlist.npy`, `shanghaitech_vidlist.npy` | Video lists included with this snapshot. |
 
 ## Environment and required assets
@@ -67,7 +66,7 @@ export PEER_VAD_DINO_ROOT="/path/to/your/GroundingDINO"
 export PEER_VAD_DINO_PYTHON="/path/to/your/groundingdino_env/bin/python"
 ```
 
-Additional checkpoint overrides are `PEER_VAD_QWEN_MODEL`, `PEER_VAD_YOLO_WEIGHTS`, and `PEER_VAD_YOLO_V8_WEIGHTS`; see [.env.example](.env.example). Without `PEER_VAD_DINO_PYTHON`, the adapter uses the current interpreter. Workspace files default to `./outputs`; some existing intermediate/evaluation directories remain relative to the configured dataset root.
+Additional checkpoint overrides are `PEER_VAD_QWEN_MODEL` and `PEER_VAD_YOLO_WEIGHTS`; see [.env.example](.env.example). Without `PEER_VAD_DINO_PYTHON`, the adapter uses the current interpreter. Workspace files default to `./outputs`; some existing intermediate/evaluation directories remain relative to the configured dataset root.
 
 Dataset names are case-sensitive: included lists are `Ped2_vidlist.npy` and `shanghaitech_vidlist.npy`.
 
@@ -99,10 +98,15 @@ bash run.sh
 
 The launcher resolves its own directory and accepts `MODEL`, `MEM_VERSION`, `MODEL_VERSION`, `RATIO`, `DATASET`, and `PYTHON_BIN` overrides. `run.py` now reads actual command-line arguments instead of a development argument object. `python run.py --help` works before importing model dependencies.
 
+## Development checks
 
-## Optional notifications
+The supported workflow is `run.sh` or the two explicit CLI commands above. Unused monolithic entry points, duplicate detection helpers, empty placeholder files, and the temporary CSV have been removed. Earlier revisions remain available in Git history.
 
-Email helpers require `PEER_VAD_SMTP_USERNAME` and `PEER_VAD_SMTP_PASSWORD`. Optional recipient/host/port variables appear in `.env.example`. No real credentials are included. The documented commands do not invoke notification helpers. Keep local `.env` files out of version control.
+```bash
+python -m unittest discover -s tests -v
+```
+
+These are offline checks with mocked model dependencies, not benchmark reproduction. CLIP is initialized on the first actual feature extraction, rather than while importing the processing modules.
 
 ## Citation
 
