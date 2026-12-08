@@ -10,9 +10,9 @@ from huisu import *
 from logger import setup_logger, get_logger
 
 def build_messages(image, question, lang="en", prob=True):
-    """构造模型输入消息"""
+    """Build the model input messages."""
     if lang == "zh":
-        instr = "你必须只回答 Yes 或 No，不要输出其他任何内容。"
+        instr = "Answer only Yes or No. Do not output anything else."
     else:
         if prob:
             instr = "You must answer with 'Yes' or 'No' only."
@@ -27,14 +27,14 @@ def to_device(batch, device):
 
 
 def forward_last_logits(model, inputs):
-    """只取最后一个 token 的 logits"""
+    """Return the logits for the final token only."""
     with torch.no_grad():
         outputs = model(**inputs)
         return outputs.logits[:, -1, :]
 
 
 def append_token(inputs, token_id):
-    """在输入序列后追加一个 token"""
+    """Append one token to the input sequence."""
     device = inputs["input_ids"].device
     new_id = torch.tensor([[token_id]], device=device, dtype=inputs["input_ids"].dtype)
     new_mask = torch.ones((1, 1), device=device, dtype=inputs["attention_mask"].dtype)
@@ -44,7 +44,7 @@ def append_token(inputs, token_id):
 
 
 def seq_logprob(model, tokenizer, base_inputs, text):
-    """计算序列的 log 概率"""
+    """Compute the sequence log-probability."""
     token_ids = tokenizer(text, add_special_tokens=False).input_ids
     if len(token_ids) == 0:
         return float("-inf")
@@ -61,7 +61,7 @@ def seq_logprob(model, tokenizer, base_inputs, text):
 
 
 def yes_no_probability_and_answer(model, tokenizer, processor, image_path, question, STATS, lang="en", device="cuda"):
-    """主函数：单张图片的 Yes/No 概率与回答"""
+    """Return the Yes/No probabilities and answer for one image."""
     STATS["INVOKE_LLM"] += 1
     llm_start_time = time.time()
     image = Image.open(image_path).convert("RGB")

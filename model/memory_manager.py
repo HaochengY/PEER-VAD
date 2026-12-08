@@ -6,8 +6,8 @@ import itertools
 from logger import get_logger
 import traceback
 import os
-import shutil  # 记得引入 shutil
-from datetime import datetime  # <--- 新增引入
+import shutil  # Import shutil for file operations.
+from datetime import datetime  # <--- Newly added import.
 
 class MemoryManager:
     def __init__(self, vid_name, benchmark, version, 
@@ -34,14 +34,14 @@ class MemoryManager:
         return {}
 
     def _clear_previous_data(self):
-        """清理旧的 JSON 文件"""
+        """Remove old JSON files."""
         if os.path.exists(self.memory_path):
             os.remove(self.memory_path)
             print(f"🗑️ Deleted old memory file: {self.memory_path}")
         if os.path.exists(self.save_dir):
             for item in os.listdir(self.save_dir):
                 item_path = os.path.join(self.save_dir, item)
-                # 删除除了当前版本json以外的所有文件/文件夹
+                # Delete all files and directories except the current version of the JSON file.
                 if item_path != self.memory_path: 
                     if os.path.isdir(item_path):
                         shutil.rmtree(item_path)
@@ -51,57 +51,57 @@ class MemoryManager:
         target_data = data if data is not None else self.memory
         target_path = path if path else self.memory_path
         
-        # 1. 排序 (保留你原有的逻辑)
+        # 1. Sort using the original logic.
         try:
             sorted_data = dict(sorted(target_data.items(), key=lambda x: self._sort_key(x)))
         except Exception as e:
-            print(f"⚠️ 排序失败，将保存未排序数据: {e}")
+            print(f"⚠️ Sorting failed; saving unsorted data: {e}")
             sorted_data = target_data
 
-        # 2. 原子写入逻辑
-        # 生成一个临时文件路径，例如 data.json -> data.json.tmp
+        # 2. Atomic write.
+        # Create a temporary path, for example data.json -> data.json.tmp.
         tmp_path = f"{target_path}.tmp"
 
         try:
-            # 写入临时文件
+            # Write to the temporary file.
             with open(tmp_path, "w", encoding='utf-8') as f:
-                # ensure_ascii=False 可以让中文等字符正常显示，而不是 \uXXXX
+                # ensure_ascii=False preserves Unicode characters instead of emitting \uXXXX escapes.
                 json.dump(sorted_data, f, indent=2, ensure_ascii=False)
                 
-                # === 关键点：强制刷盘 ===
-                # 确保数据真的从缓冲区写到了物理硬盘，而不是停在内存里
+                # === Critical step: force data to disk ===
+                # Ensure buffered data is written to disk rather than left in memory.
                 f.flush()
                 os.fsync(f.fileno())
 
-            # 3. 原子替换 (Atomic Replace)
-            # 这一步是操作系统级别的原子操作。
-            # 外界看这个文件，要么是旧版本，要么是新版本，绝对看不到“空文件”或“写一半的文件”。
+            # 3. Atomic replacement (Atomic Replace).
+            # This is an atomic operation at the operating-system level.
+            # Readers see either the old or new version, never an empty or partially written file.
             os.replace(tmp_path, target_path)
 
         except Exception as e:
-            # 如果写入过程中出错，原文件(target_path)完好无损
-            print(f"❌ [Save Error] 保存失败，原文件未受影响: {e}")
-            # 删掉写坏的临时文件
+            # If writing fails, the original file (target_path) remains intact.
+            print(f"❌ [Save Error] Save failed; the original file is unchanged: {e}")
+            # Remove the incomplete temporary file.
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
 
     def _sort_key(self, item):
-        # 辅助排序: action_1
+        # Sorting helper: action_1.
         return int(re.search(r'(\d+)', item[0]).group()) if re.search(r'(\d+)', item[0]) else 0
 
     def upload(self, img_name, evidence_path, action, preferred_key=None, force_new=False):
         """
-        统一上传接口：
-        1. 强制新建 -> 新建
-        2. 尝试合并到锚点 (preferred_key) -> 合并
-        3. 尝试合并到同类其他事件 (Global Search) -> 合并
-        4. 无处可去 -> 新建
+        Unified upload interface:
+        1. Forced creation -> create a new event.
+        2. Try the anchor (preferred_key) -> merge.
+        3. Try other events of the same class (global search) -> merge.
+        4. No eligible destination -> create a new event.
         
         Returns:
-            final_key: 实际写入的 Key
-            stop_flag: 是否因为已存在而停止
-            tol: 当前事件的动态容差
-            status: 状态字符串
+            final_key: The key that receives the data.
+            stop_flag: Whether processing stopped because the data already exists.
+            tol: The dynamic tolerance of the current event.
+            status: Status string.
         """
         logger = get_logger(self.vid_name)
         stop = False
@@ -114,57 +114,57 @@ class MemoryManager:
         status = "" 
 
         # ==================================================
-        # 决策逻辑
+        # Decision logic.
         # ==================================================
 
-        # --- Priority 1: 强制新建 ---
+        # --- Priority 1: Force creation ---
         if force_new:
             target_key = None
             status = "NEW_FORCED"
             logger.info(f"⚡️ Force new requested. Ignoring merge check.")
 
         else:
-            # 只有非强制新建时，才尝试合并逻辑
+            # Try merging only when creation is not forced.
             
-            # --- Priority 2: 尝试合并到锚点 (Anchor) ---
+            # --- Priority 2: Try merging into the anchor ---
             if preferred_key and (preferred_key in self.memory):
                 if self._check_tolerance(preferred_key, curr_frame_idx):
                     target_key = preferred_key
                     status = "MERGED_ANCHOR"
             
-            # --- Priority 3: 全局搜索 (Global Search) ---
-            # 如果锚点没接上 (target_key is None)，尝试找如同类别的其他事件
+            # --- Priority 3: Global search ---
+            # If the anchor does not match (target_key is None), try other events of the same class.
             if target_key is None:
-                # 找出所有同类 key (例如 car_1, car_2...)
+                # Find all keys of the same class (for example car_1, car_2...).
                 candidate_keys = [k for k in self.memory.keys() if k == base_action or k.startswith(f"{base_action}_")]
                 
-                # 按创建时间或数字后缀排序可能更好，这里简单遍历
+                # Sorting by creation time or numeric suffix may be preferable; iterate directly here.
                 for cand_key in candidate_keys:
-                    # 跳过刚刚检查失败的锚点
+                    # Skip the anchor that just failed the check.
                     if cand_key == preferred_key: 
                         continue
                     
-                    # 检查是否能塞进去
+                    # Check whether the frame can be inserted.
                     if self._check_tolerance(cand_key, curr_frame_idx):
                         target_key = cand_key
                         status = "MERGED_GLOBAL"
                         # logger.info(f"🔍 Global search hit: {curr_frame_idx} -> {cand_key}")
-                        break # 找到一个就停止
+                        break # Stop at the first match.
             
-            # --- Priority 4: 实在接不上 -> 标记为需要新建 ---
+            # --- Priority 4: No match -> mark for creation ---
             if target_key is None:
                 if preferred_key:
-                    status = "NEW_TOLERANCE" # 有锚点但接不上，且也没别的地方去
+                    status = "NEW_TOLERANCE" # An anchor exists, but neither it nor another event can accept this frame.
                 else:
-                    status = "NEW_NO_ANCHOR" # 本来就没锚点，也没别的地方去
+                    status = "NEW_NO_ANCHOR" # No anchor or other eligible event exists.
 
         # ==================================================
-        # 执行操作
+        # Execute the operation.
         # ==================================================
 
-        # 分支 A: 执行新建
+        # Branch A: Create a new event.
         if target_key is None:
-            # 找 ID
+            # Find the next ID.
             used_indices = []
             existing_keys = [k for k in self.memory.keys() if k == base_action or k.startswith(f"{base_action}_")]
             for k in existing_keys:
@@ -177,14 +177,14 @@ class MemoryManager:
             next_idx = max(used_indices) + 1 if used_indices else 1
             target_key = f"{base_action}_{next_idx}"
             
-            # 初始化
+            # Initialize.
             self.memory[target_key] = {
                 "period": [],
                 "generate_time": current_time
             }
             logger.info(f"🆕 [New Event] {target_key} (Reason: {status}) at Frame {curr_frame_idx}")
 
-        # 分支 B: 执行写入 (Merge / Insert)
+        # Branch B: Write data (merge / insert).
         if img_name in self.memory[target_key]["period"]:
             stop = True
         else:
@@ -192,7 +192,7 @@ class MemoryManager:
             self.memory[target_key]["period"].sort(key=lambda x: get_frame_idx(x))
             self.memory[target_key]["generate_time"] = current_time
 
-        # 保存图片
+        # Save the images.
         if evidence_path and not stop:
             try:
                 final_dir = os.path.join(self.save_dir, target_key)
@@ -204,7 +204,7 @@ class MemoryManager:
 
         self.save_memory()
         
-        # 计算当前的 Tol
+        # Calculate the current tolerance.
         final_len = 0
         if self.memory[target_key]["period"]:
              frames = [get_frame_idx(p) for p in self.memory[target_key]["period"]]
@@ -213,10 +213,10 @@ class MemoryManager:
         return target_key, stop, get_tol(final_len), status
 
     def _check_tolerance(self, key, curr_frame_idx):
-        """辅助函数：检查当前帧是否在某个 Key 的允许时间范围内"""
+        """Helper: check whether the current frame is within the allowed time range of a key."""
         period_list = self.memory[key]["period"]
         if not period_list:
-            return True # 空列表默认允许插入
+            return True # Allow insertion into an empty list by default.
             
         frames = [get_frame_idx(p) for p in period_list]
         if not frames: return True
@@ -226,7 +226,7 @@ class MemoryManager:
         
         min_f, max_f = min(frames), max(frames)
         
-        # 只要在 [Start - Tol, End + Tol] 范围内，就算匹配
+        # Any frame in [Start - Tol, End + Tol] is considered a match.
         if (min_f - TOLERANCE) <= curr_frame_idx <= (max_f + TOLERANCE):
             return True
         return False

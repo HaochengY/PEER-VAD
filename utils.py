@@ -1,3 +1,4 @@
+from paths import BASELINE_ROOT, DATA_ROOT
 import os
 import numpy as np
 import json
@@ -9,19 +10,19 @@ import glob
 import smtplib
 from email.mime.text import MIMEText
 import re
-        # 0. 辅助函数：提取帧号
-# 假设文件名格式为 "01_0025_150.jpg" 或 "150.jpg"，取最后一个数字部分
+        # 0. Helper: extract the frame index
+# For filenames such as "01_0025_150.jpg" or "150.jpg", use the last numeric component
 def get_frame_idx(filename):
     try:
         base = os.path.splitext(os.path.basename(filename))[0]
-        # 尝试取最后一个下划线后的部分，如果失败则取整个文件名
+        # Try the component after the last underscore; otherwise use the full filename stem
         parts = base.split('_')
         if len(parts) > 1 and parts[-1].isdigit():
             return int(parts[-1])
         elif base.isdigit():
             return int(base)
-        # 针对你的特定数据格式，可能需要调整这里。
-        # 假设你的格式是 vid_frame.jpg，取最后一段
+        # Adapt this fallback if your dataset uses a different filename format.
+        # For the vid_frame.jpg format, use the last component
         return int(re.findall(r'\d+', base)[-1]) 
     except:
         return -1
@@ -35,7 +36,7 @@ def get_tol(length, l_bar=175):
 
 
 def find_last_frame(img_path):
-    """找到上一帧文件路径"""
+    """Return the path of the previous frame."""
     folder, name = os.path.split(img_path)
     stem, ext = os.path.splitext(name)
     prev = int(stem) - 1
@@ -43,7 +44,7 @@ def find_last_frame(img_path):
     return prev_path if os.path.exists(prev_path) else None
 
 def find_next_frame(img_path):
-    """找到上一帧文件路径"""
+    """Return the path of the next frame."""
     folder, name = os.path.split(img_path)
     stem, ext = os.path.splitext(name)
     prev = int(stem) + 1
@@ -61,20 +62,20 @@ from sklearn.metrics import roc_auc_score, confusion_matrix, classification_repo
 
 def evaluate_video(config, vid_name, duration, STATS, version, mode=None):
     """
-    适配字典类型的 config
+    Accept config as a dictionary.
     """
     logger = get_logger(vid_name)
-    benchmark = config['benchmark']  # 修改点：字典访问
+    benchmark = config['benchmark']  # Updated to use dictionary access
     
-    # 0. 路径配置
-    # result_root 在 CONFIG 中定义
+    # 0. Path configuration
+    # result_root is defined in CONFIG
     base_dir = os.path.join(config['result_root'], benchmark, vid_name, f"{benchmark}_{version}")
     os.makedirs(base_dir, exist_ok=True)
     
-    # GT 路径
+    # Ground-truth path
     df_path = os.path.join(config['df_dict_root'], f"{vid_name}.csv")
 
-    # JSON 路径
+    # JSON path
     if not mode:
         json_path = os.path.join(base_dir, f"original_memory_{vid_name}_{benchmark}_{version}.json")
         out_csv_name = f"detailed_results_{version}.csv"
@@ -86,20 +87,20 @@ def evaluate_video(config, vid_name, duration, STATS, version, mode=None):
     out_csv_path = os.path.join(base_dir, out_csv_name)
 
     try:
-        # 1️⃣ 读取基础 Dataframe
+        # 1️⃣ Load the base DataFrame
         if not os.path.exists(df_path):
             logger.error(f"❌ DF path not found: {df_path}")
             return -1, -1, -1
             
         df = pd.read_csv(df_path)
 
-        # 2️⃣ 获取 Baseline Score (STG-NF)
+        # 2️⃣ Get the baseline score (STG-NF)
         df["real_pred"] = pd.to_numeric(df["pred"], errors='coerce').fillna(0)
         
-        # 检查 stgnf_path 是否在 config 中且存在
+        # Check that config contains stgnf_path and that the file exists
         if benchmark == 'stgnf' and 'stgnf_path' in config and os.path.exists(config['stgnf_path']):
             try:
-                # 这里的读取逻辑保持不变，只是路径来源变了
+                # Keep the loading logic unchanged; only the path source has changed
                 stg_full = pd.read_csv(config['stgnf_path'])
                 matched_stg = stg_full[stg_full["frame"].str.contains(f"{vid_name}", regex=False)].copy()
                 
@@ -113,7 +114,7 @@ def evaluate_video(config, vid_name, duration, STATS, version, mode=None):
             except Exception as e:
                 logger.warning(f"⚠️ Failed to load STG-NF scores: {e}")
 
-        # 3️⃣ 获取 Model Output (Set + Vectorization)
+        # 3️⃣ Get model output using a set and vectorized matching
         try:
             if os.path.exists(json_path):
                 with open(json_path, 'r') as f:
@@ -125,7 +126,7 @@ def evaluate_video(config, vid_name, duration, STATS, version, mode=None):
                         for p in v['period']:
                             anomaly_frames.add(f"{vid_name}_{os.path.basename(p)}")
                 
-                # 向量化匹配
+                # Vectorized matching
                 df_filenames = df['frame'].apply(os.path.basename)
                 df["pred2"] = df_filenames.isin(anomaly_frames).astype(int)
             else:
@@ -135,15 +136,15 @@ def evaluate_video(config, vid_name, duration, STATS, version, mode=None):
             logger.warning(f"⚠️ Failed to process JSON: {e}")
             df["pred2"] = 0
 
-        # 4️⃣ 类型转换与 Final 计算
+        # 4️⃣ Convert data types and compute final predictions
         df["label"] = pd.to_numeric(df["label"], errors="coerce").fillna(0)
         df["real_pred"] = pd.to_numeric(df["real_pred"], errors="coerce").fillna(0)
         df["pred2"] = pd.to_numeric(df["pred2"], errors="coerce").fillna(0)
 
-        # 确保 compute_final_value 存在
+        # Ensure compute_final_value is defined
         df["final_pred"] = df.apply(lambda r: compute_final_value(r["pred2"], r["real_pred"]), axis=1)
 
-        # 5️⃣ 平滑
+        # 5️⃣ Smoothing
         for col in ["real_pred", "pred2", "final_pred"]:
             df[f"{col}_smooth"] = df[col].ewm(span=10, adjust=True).mean()
 
@@ -159,7 +160,7 @@ def evaluate_video(config, vid_name, duration, STATS, version, mode=None):
 
         auc_base, auc_model, auc_final = auc_results["Base"], auc_results["Model"], auc_results["Final"]
 
-        # 7️⃣ 写报告
+        # 7️⃣ Write the report
         with open(out_txt_path, "w") as f:
             f.write(f"📊 Evaluation for {vid_name} ({benchmark})\n")
             f.write(f"🕒 Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
@@ -183,30 +184,30 @@ def evaluate_video(config, vid_name, duration, STATS, version, mode=None):
 def clean_result(vid_name):
     logger = get_logger(vid_name)
 
-    folder = f"/data1/yhc/dataset/shanghaitech/selfmodify/crop/{vid_name}/result"
+    folder = f"{DATA_ROOT}/shanghaitech/selfmodify/crop/{vid_name}/result"
     deleted = 0
 
     # =============================
-    # 1) 删除所有 jpg（含子目录）
+    # 1) Delete all JPG files, including those in subdirectories
     # =============================
     for f in glob.glob(os.path.join(folder, "**/*.jpg"), recursive=True):
         os.remove(f)
         deleted += 1
 
     # =============================
-    # 2) 删除空的文件夹（从最深层开始）
+    # 2) Remove empty directories, starting with the deepest ones
     # =============================
     removed_dirs = 0
     for root, dirs, files in os.walk(folder, topdown=False):
-        # 跳过 result 根目录
+        # Skip the result root directory
         if root == folder:
             continue
-        if not dirs and not files:  # 空文件夹
+        if not dirs and not files:  # Empty directory
             os.rmdir(root)
             removed_dirs += 1
 
     logger.info(
-        f"[clean_result] 已删除 {deleted} 张 jpg，移除 {removed_dirs} 个空子文件夹 → {folder}"
+        f"[clean_result] Deleted {deleted} JPG files and removed {removed_dirs} empty subdirectories → {folder}"
     )
 
 
@@ -215,17 +216,17 @@ from PIL import Image
 
 def save_bbox_crop(img_path, bbox, label=None, save_path=None, expand_ratio=0.5):
     """
-    根据 bbox 裁图并保存到 save_path。
-    对 'person' 类，可自动扩张裁剪框，使裁得更宽松。
-    expand_ratio 表示上下左右扩张比例（默认 50%）
+    Crop the image using bbox and save it to save_path.
+    For the 'person' class, expand the bounding box to include more surrounding context.
+    expand_ratio controls expansion on all four sides (default: 50%).
     """
 
     if bbox is None:
-        print("❌ bbox 是 None，无法裁剪。")
+        print("❌ bbox is None; cannot crop the image.")
         return
 
     if save_path is None:
-        raise ValueError("❌ 请提供 save_path！")
+        raise ValueError("❌ Please provide save_path!")
 
     img = Image.open(img_path)
     W, H = img.size
@@ -233,48 +234,48 @@ def save_bbox_crop(img_path, bbox, label=None, save_path=None, expand_ratio=0.5)
     x1, y1, x2, y2 = map(int, bbox)
 
     if label == "person":
-        # 扩张比例
+        # Expansion ratio
         w = x2 - x1
         h = y2 - y1
 
         dx = int(w * expand_ratio)
         dy = int(h * expand_ratio)
 
-        # 扩张 bbox
+        # Expand the bounding box
         x1 -= dx
         x2 += dx
         y1 -= dy
         y2 += dy
 
-        # 边界检查
+        # Clamp the coordinates to the image boundaries
         x1 = max(0, x1)
         y1 = max(0, y1)
         x2 = min(W - 1, x2)
         y2 = min(H - 1, y2)
 
-    # 裁剪
+    # Crop
     crop = img.crop((x1, y1, x2, y2))
 
-    # 保存
+    # Save
     crop.save(save_path)
 
 
 
 def is_frame_revised_by_prefix(cur_action, prev_path, new_memory):
     """
-    判断 prev_path 是否已经被与 cur_action 前缀一致的事件修正过（按中心区间判断）。
+    Check whether prev_path falls within the frame range of an already revised event with the same cur_action prefix.
     """
 
-    # 当前动作的前缀，例如 skateboard_3 → skateboard
+    # Current action prefix, e.g. skateboard_3 → skateboard
     prefix = cur_action.split("_")[0]
 
-    # 从 prev_path 中提取帧号：例如 xxx_023.jpg → 23
+    # Extract the frame index from prev_path, e.g. xxx_023.jpg → 23
     try:
         prev_frame_id = int(os.path.basename(prev_path)[-7:-4])
     except:
-        return False  # 没法提取帧号就不认为修正过
+        return False  # Treat the frame as unrevised if its index cannot be extracted
 
-    # 遍历 new_memory 中所有与 prefix 一致的事件
+    # Iterate over events in new_memory with the same prefix
     for key, info in new_memory.items():
         if not key.startswith(prefix):
             continue
@@ -283,7 +284,7 @@ def is_frame_revised_by_prefix(cur_action, prev_path, new_memory):
         if not period:
             continue
 
-        # ===== 获取该事件的起止帧号 =====
+        # ===== Get the start and end frame indices for this event =====
         frame_ids = []
         for p in period:
             try:
@@ -298,7 +299,7 @@ def is_frame_revised_by_prefix(cur_action, prev_path, new_memory):
         start_f = min(frame_ids)
         end_f = max(frame_ids)
 
-        # ===== 判断当前帧是否落在事件区间内 =====
+        # ===== Check whether the current frame lies within the event interval =====
         if start_f <= prev_frame_id <= end_f:
             return True
 
@@ -307,8 +308,8 @@ def is_frame_revised_by_prefix(cur_action, prev_path, new_memory):
 def sort_key_event(item):
     """
     item: (key, value)
-    key 形如 running_3, skateboard_10
-    返回排序依据：(前缀, 数字)
+    key has the form running_3 or skateboard_10
+    Return the sort key: (prefix, numeric index)
     """
     key = item[0]
     parts = key.split("_")
@@ -317,7 +318,7 @@ def sort_key_event(item):
     try:
         idx = int(parts[1])
     except:
-        idx = 999999  # 兜底
+        idx = 999999  # Fallback
 
     return (prefix, idx)
 
@@ -325,30 +326,36 @@ def sort_key_event(item):
 
 
 
-def send_email(content="你好，这是一封来自Python的测试邮件。"):
-    sender = "2295139147@qq.com"
-    password = "aecmurmkybbcdjig"   # QQ邮箱生成的授权码
-    receiver = sender
+def send_email(content="Notification from PEER-VAD."):
+    """Send an explicitly requested notification using environment credentials."""
+    import smtplib
+    from email.mime.text import MIMEText
 
+    sender = os.environ.get("PEER_VAD_SMTP_USERNAME")
+    password = os.environ.get("PEER_VAD_SMTP_PASSWORD")
+    receiver = os.environ.get("PEER_VAD_SMTP_RECIPIENT") or sender
+    if not sender or not password:
+        raise RuntimeError(
+            "Set PEER_VAD_SMTP_USERNAME and PEER_VAD_SMTP_PASSWORD before sending email."
+        )
+    host = os.environ.get("PEER_VAD_SMTP_HOST", "smtp.qq.com")
+    port = int(os.environ.get("PEER_VAD_SMTP_PORT", "465"))
     msg = MIMEText(content, "plain", "utf-8")
-    msg["Subject"] = "脚本运行异常通知"
+    msg["Subject"] = "PEER-VAD execution alert"
     msg["From"] = sender
     msg["To"] = receiver
-
     try:
-        server = smtplib.SMTP_SSL("smtp.qq.com", 465)
-        server.login(sender, password)
-        server.sendmail(sender, [receiver], msg.as_string())
-        server.quit()
-        print("✅ 邮件发送成功！")
-    except Exception as e:
-        print(f"❌ 邮件发送失败：{e}")
-
+        with smtplib.SMTP_SSL(host, port, timeout=30) as server:
+            server.login(sender, password)
+            server.sendmail(sender, [receiver], msg.as_string())
+        print("Email notification sent successfully.")
+    except Exception as error:
+        print(f"Email notification failed: {error}")
 
 
 def compute_final_value(pred2, real_pred):
     """
-    Excel 逻辑：
+    Excel-style logic:
     IF(pred2==1, 1,
         IF(real_pred<0.5, real_pred, 0)
     )
@@ -360,14 +367,14 @@ def compute_final_value(pred2, real_pred):
 
 
 def process_unknown(memory,method='freq'):
-    # 1. 收集所有动作，并排除 unknown
+    # 1. Collect all actions except unknown
     action_list = sorted({
         a for item in memory.values()
         for a in item['action']
         if a != 'unknown'
     })
 
-    # 2. unknown → 替换成全集
+    # 2. Replace unknown with the full action set
     for item in memory.values():
         if 'unknown' in item['action']:
             if method == 'frequent':
@@ -381,18 +388,18 @@ import pandas as pd
 
 def safe_auc(df, label_col, score_col, pos_label=1):
     """
-    计算 AUC，自动过滤 NaN，并保证 label 与 score 对齐。
+    Compute AUC after dropping NaNs while keeping labels and scores aligned.
     df: DataFrame
-    label_col: 标签列名
-    score_col: 分数列名
-    pos_label: 正类（默认=1）
+    label_col: Label column name
+    score_col: Score column name
+    pos_label: Positive class (default=1)
     """
 
-    # 过滤掉 NaN
+    # Drop NaNs
     sub = df[[label_col, score_col]].dropna()
 
     if sub.empty:
-        print(f"[WARN] {score_col} 列无有效数据！返回 NaN")
+        print(f"[WARN] No valid data in column {score_col}; returning NaN")
         return np.nan
 
     labels = sub[label_col].values
@@ -401,8 +408,8 @@ def safe_auc(df, label_col, score_col, pos_label=1):
     try:
         auc = roc_auc_score(labels, scores)
     except ValueError:
-        # 当 label 只有一种类别时会报错
-        print(f"[WARN] {score_col} 的标签不够（只包含一种类别），返回 NaN")
+        # AUC is undefined when labels contain only one class
+        print(f"[WARN] Labels for {score_col} contain only one class; returning NaN")
         return np.nan
 
     return auc
@@ -417,21 +424,21 @@ from sklearn.metrics import roc_auc_score
 def evaluate_vad_results(dataset, benchmark, version="v13"):
     """
     Refactored Logic V2:
-    1. 【核心】强制使用 STG-NF 文件的 GT 和 Score 作为标准 (Source of Truth)。
-    2. 忽略子文件夹 CSV 中的 label/gt 列。
-    3. 自动对齐长度 (Handle length mismatch)。
+    1. Core: use GT and Score from the STG-NF file as the source of truth.
+    2. Ignore the label/gt columns in per-video CSV files.
+    3. Automatically align lengths to handle mismatches.
     """
     
-    # --- 1. 配置与路径 ---
+    # --- 1. Configuration and paths ---
     only_version = version.split("_")[-1]
-    base_dir = f"/data1/yhc/dataset/{dataset}/selfmodify/result"
+    base_dir = f"{DATA_ROOT}/{dataset}/selfmodify/result"
     root = os.path.join(base_dir, benchmark)
-    sota_path = f"/data0/data/yhc/SOTAs/{dataset}/{dataset}_merged_sota.csv"
+    sota_path = f"{BASELINE_ROOT}/{dataset}/{dataset}_merged_sota.csv"
     run_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     print(f"🔍 [Start] Scanning: {root} | Baseline:{benchmark}")
 
-    # --- 2. 加载标准答案 (Master GT Source) ---
+    # --- 2. Load the reference ground truth (master GT source) ---
     if not os.path.exists(sota_path):
         print(f"❌ Critical Error: sota file not found at {sota_path}")
         return None, None
@@ -439,10 +446,10 @@ def evaluate_vad_results(dataset, benchmark, version="v13"):
     print("📖 Loading Master GT & Base Scores from sota_path...")
     master_df = pd.read_csv(sota_path)
     
-    # 提取 folder 名 (假设 frame 格式为 "folder/img_xxx.jpg")
+    # Extract the folder name (assuming frame uses the "folder/img_xxx.jpg" format)
     master_df['folder'] = master_df['frame'].apply(lambda x: x[:7])
     
-    # 检查原始 STG-NF 的 AUC (Debug 用)
+    # Check the original STG-NF AUC for debugging
     name_map = {"ar": "AR",
                 'stgnf':'stg_nf',
                 'LGN-Netf':'LGN-Netf',
@@ -453,29 +460,29 @@ def evaluate_vad_results(dataset, benchmark, version="v13"):
         raw_global_auc = safe_auc(master_df, "label", name_map[benchmark])
         print(f"🌟 [DEBUG] {benchmark} Original Global AUC: {raw_global_auc:.5f}")
     
-    # 将标准数据转为字典映射: folder -> DataFrame (按帧排序)
-    # 只保留需要的列：gt (标签), score (原始分), frame (用于对齐)
+    # Map reference data as folder -> DataFrame, sorted by frame
+    # Keep only the required columns: gt (label), score (original score), and frame (alignment)
     gt_map = {
         folder: grp.sort_values("frame").reset_index(drop=True)[["label", name_map[benchmark]]] 
         for folder, grp in master_df.groupby("folder")
     }
 
-    # --- 3. 准备容器与配置 ---
+    # --- 3. Prepare containers and configuration ---
     all_dfs = []
     auc_records = []
     
-    # 定义列名映射
+    # Define the column-name mapping
     metric_config = {
         "auc_base": "base_score",
         "auc_pred_smooth": "pred_smooth",
         "auc_final_smooth": "final_smooth"
     }
 
-    # --- 4. 循环处理视频 ---
+    # --- 4. Process each video ---
     for folder in sorted(os.listdir(root)):
         pred_csv_path = os.path.join(root, folder, version, f"detailed_emr_new_2_results_{only_version}.csv")
         
-        # 跳过文件不存在或不在标准库中的文件夹
+        # Skip missing files and folders absent from the reference data
         if not os.path.isfile(pred_csv_path): 
             continue
         if folder not in gt_map:
@@ -483,47 +490,47 @@ def evaluate_vad_results(dataset, benchmark, version="v13"):
             continue
 
         try:
-            # A. 加载当前预测结果
+            # A. Load the current predictions
             cur_df = pd.read_csv(pred_csv_path)
             
-            # B. 获取标准答案 (Master Data)
-            ref_df = gt_map[folder].copy() # 必须 copy，防止修改原字典
+            # B. Get the reference data (master data)
+            ref_df = gt_map[folder].copy() # Copy to avoid modifying the original dictionary
             
-            # C. 长度对齐逻辑 (Critical Alignment)
+            # C. Length alignment (critical)
             len_ref = len(ref_df)
             len_cur = len(cur_df)
             
-            # 提取 pred2 (如果不叫 pred2 请修改此处)
+            # Extract pred2 (adjust this if the column uses a different name)
             if "pred2" in cur_df.columns:
                 new_pred_col = cur_df["pred2"].astype(float)
             else:
                 new_pred_col = cur_df["pred"].astype(float) # Fallback
 
-            # 处理长度不一致 (通常差1帧)
+            # Handle length mismatches (usually one frame)
             if len_cur == len_ref:
                 ref_df["new_pred"] = new_pred_col
             elif len_cur == len_ref + 1:
-                # 预测少1帧，前面补0或复制第一帧
+                # If one prediction frame is missing, prepend zero or repeat the first frame
                 padded = pd.concat([pd.Series([new_pred_col.iloc[0]]), new_pred_col], ignore_index=True)
                 ref_df["new_pred"] = padded
             elif len_cur > len_ref:
-                 # 预测多，截断
+                 # Truncate excess prediction frames
                 ref_df["new_pred"] = new_pred_col.iloc[:len_ref].values
             else:
                 print(f"❌ Length mismatch too large {folder}: Ref={len_ref}, Pred={len_cur}")
                 continue
             ref_df["frame"] = cur_df['frame']
 
-            # 重命名标准分，方便后续处理
+            # Rename the reference score column for subsequent processing
             ref_df.rename(columns={name_map[benchmark]: "base_score"}, inplace=True)
 
-            # D. 计算融合分 (Fusion)
-            # 假设 compute_final_value 是全局函数
+            # D. Compute fused scores
+            # Assume compute_final_value is a global function
             ref_df["final_score"] = ref_df.apply(
                 lambda r: compute_final_value(r["new_pred"], r["base_score"]), axis=1
             )
 
-            # E. 批量平滑 (Smoothing)
+            # E. Apply smoothing in batch
             smooth_cols_map = {
                 "new_pred": "pred_smooth",
                 "final_score": "final_smooth"
@@ -534,14 +541,14 @@ def evaluate_vad_results(dataset, benchmark, version="v13"):
             for raw, smoothed in smooth_cols_map.items():
                 ref_df[smoothed] = ref_df[raw].ewm(span=10, adjust=True).mean()
 
-            # 记录 vid_name
+            # Record vid_name
             ref_df["vid_name"] = folder
             
-            # 保存处理后的 DF (包含 GT, Base, Pred, Final)
+            # Keep the processed DataFrame containing GT, Base, Pred, and Final
             all_dfs.append(ref_df)
 
-            # F. 计算单视频 AUC (只用 master gt)
-            # 只有当 GT 包含 0 和 1 时才计算 AUC
+            # F. Compute per-video AUC using only the master ground truth
+            # Compute AUC only when GT contains both 0 and 1
             if len(ref_df["label"].unique()) > 1:
                 record = {"vid_name": folder}
                 for metric_name, score_col in metric_config.items():
@@ -562,15 +569,15 @@ def evaluate_vad_results(dataset, benchmark, version="v13"):
             import traceback
             traceback.print_exc()
 
-    # --- 5. 汇总与全局计算 ---
+    # --- 5. Aggregate results and compute global metrics ---
     if not all_dfs:
         print("⚠️ No valid data processed.")
         return None, None
 
-    # 合并所有视频的数据
+    # Concatenate data from all videos
     final_df = pd.concat(all_dfs, ignore_index=True)
     
-    # 保存详细大表
+    # Save the complete detailed table
     save_detail_path = os.path.join(root, f"all_detailed_emr_results_{version}.csv")
     if benchmark == 'Jigsaw' and dataset == 'shanghaitech':
         videos_to_exclude = ['12_0173', '12_0174', '12_0175']
@@ -578,7 +585,7 @@ def evaluate_vad_results(dataset, benchmark, version="v13"):
     final_df.to_csv(save_detail_path, index=False)
     print(f"\n💾 Saved detailed results to: {save_detail_path}")
 
-    # 计算全局 AUC
+    # Compute global AUC
     print(f"\n📊 ====={version} Global AUC Summary  =====")
     if "label" in final_df.columns:
         for metric_name, score_col in metric_config.items():
@@ -587,12 +594,12 @@ def evaluate_vad_results(dataset, benchmark, version="v13"):
 
                 print(f"🌟 Global {metric_name}: {g_auc:.5f}")
     
-    # 保存分视频 AUC
+    # Save per-video AUC
     if auc_records:
         auc_df = pd.DataFrame(auc_records)
         auc_df["timestamp"] = run_time
         
-        # 整理列顺序
+        # Arrange the column order
         cols = ["vid_name"] + list(metric_config.keys()) + ["timestamp"]
         cols = [c for c in cols if c in auc_df.columns]
         

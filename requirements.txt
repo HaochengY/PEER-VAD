@@ -1,0 +1,15 @@
+# Direct Python imports used by the public source. These are not the locked
+# package versions from the original experiments; see docs/REPRODUCIBILITY.md.
+numpy
+pandas
+Pillow
+torch
+torchvision
+transformers
+accelerate
+ultralytics
+matplotlib
+scikit-learn
+tqdm
+# The import named "clip" is OpenAI CLIP, not the unrelated PyPI package.
+git+https://github.com/openai/CLIP.git

@@ -11,48 +11,48 @@ from model.decision_engine import *
 
 def normalize_action(action: str):
     """
-    将各类动作名称统一映射为标准类别：
-    'skateboard', 'bicycle', 'car', 'cart', 'running', 或 'unknown'
+    Normalize action names to canonical classes:
+    'skateboard', 'bicycle', 'car', 'cart', 'running', or 'unknown'.
     """
     action = action.lower().strip()
-    # 🛹 滑板类
+    # 🛹 Skateboard classes.
     if action in ("skateboarding", "skating", "skateboard"):
         return "skateboard"
-    # 🚲 自行车类
+    # 🚲 Bicycle classes.
     if action in ("riding", "riding_bicycle", "cycling"):
         return "bicycle"
 
     if action in [ "motorcycle", "cart", "car"]:
         return action
-    # 🏃‍♂️ 跑步类
+    # 🏃‍♂️ Running classes.
     if action in ("posture","running", "jogging", "run", "lying", "jumping"):
         return "posture"
-    # ❓ 未知
+    # ❓ Unknown.
     if action == "unknown":
         return "unknown"
 
-    # 如果不匹配任何规则
+    # Fallback if no rule matches.
     return action
 
 def get_last_evidence(result_root, video_id, frame_name, action):
     """
-    在指定 GroundingDINO result 目录下，查找所有以 action 开头的文件夹，
-    从其内部收集所有帧编号，返回与 frame_name 最近的那一帧的完整路径。
+    Find all directories whose names start with action under the specified GroundingDINO result directory.
+    Collect their frame numbers and return the full path of the frame nearest to frame_name.
     """
 
     root = f"{result_root}/{video_id}"
 
     if not os.path.isdir(root):
-        print(f"❌ 路径不存在: {root}")
+        print(f"❌ Path does not exist: {root}")
         return None
 
-    # 1. 从输入 frame_name 抽取当前 frame id
+    # 1. Extract the current frame ID from frame_name.
     base_nums = re.findall(r"(\d+)", frame_name)
     if not base_nums:
         return None
     base = int(base_nums[-1])
 
-    # 2. 找出所有以 action 开头的子文件夹
+    # 2. Find all subdirectories whose names start with action.
     action_folders = [
         os.path.join(root, d) for d in os.listdir(root)
         if d.startswith(action) and os.path.isdir(os.path.join(root, d))
@@ -61,7 +61,7 @@ def get_last_evidence(result_root, video_id, frame_name, action):
     if not action_folders:
         return None
 
-    # 3. 收集所有候选帧 (fid, full_path)
+    # 3. Collect all candidate frames as (fid, full_path).
     candidates = []
 
     for folder in action_folders:
@@ -76,7 +76,7 @@ def get_last_evidence(result_root, video_id, frame_name, action):
     if not candidates:
         return None
 
-    # 4. 找到 fid 与 base 最接近的
+    # 4. Find the fid nearest to base.
     fid_best, fpath_best = min(candidates, key=lambda x: abs(x[0] - base))
     if 'yolo' in fpath_best:
         pass
@@ -86,27 +86,27 @@ def get_last_evidence(result_root, video_id, frame_name, action):
 
 def eval_frame_for_action(
     dataset,
-    detector,          # AnomalyDetector 实例
+    detector,          # AnomalyDetector instance.
     action,
-    prev_path,         # 原始大图路径
+    prev_path,         # Path to the full original image.
     frame_name,
     appearance,
     VID_NAME,
     CROP_DIR,
     STATS,
-    state      # 上一帧的证据(用于ReID)
+    state      # Previous-frame evidence (for ReID).
 ):
     logger = get_logger(VID_NAME)
     cached_result = detector.get_cached_result(frame_name, action)
     if cached_result:
         logger.info(f"♻️ Using cached result for Frame:{frame_name} / Action:{action}")
-        # 注意：虽然结果是复用的，但如果是用于追踪，可能需要更新一下 prev_evidence 
-        # (如果业务逻辑严格，这里直接返回即可，外层会处理)
+        # Although the result is reused, tracking may require updating prev_evidence.
+        # (For strict application logic, return directly here and let the caller handle it.)
         cached_result['cache'] = True
         return cached_result
     frame_evidence_dir = os.path.join(CROP_DIR, appearance)
 
-    # 1. 初始化分数表
+    # 1. Initialize the scorecard.
     scores = ExpertScores()
     if frame_name == '275':
         pass
@@ -271,18 +271,18 @@ def eval_frame_for_action(
     if is_anomaly:
         action = scores.detected_type
 
-        logger.info(f"🚨 [Final Decision] {action} 判定异常: {reason}")
+        logger.info(f"🚨 [Final Decision] {action} classified as anomalous: {reason}")
     else:
-        logger.info(f"[Decision] {action} 判定正常: {reason}")
+        logger.info(f"[Decision] {action} classified as normal: {reason}")
     result_dict = {
         "s_action": is_anomaly,
         "reason": reason,
         "action": action,
 
-        # 优先传递当前找到的证据，如果没有则延续上一帧的证据（保持追踪链）
+        # Prefer current evidence; otherwise retain previous-frame evidence to preserve the tracking chain.
         "prev_evidence": scores.evidence if scores.evidence else (state.anchor_path if state.is_tracking else None),
         
-        # 调试信息，方便 print 查看各路神仙的打分
+        # Debug information for inspecting each expert score with print.
         "debug": {
             "yolo": scores.yolo_conf,
             "vqa": scores.vqa_conf,
@@ -308,39 +308,39 @@ def rollback_for_action(
     CROP_DIR,
     STATS,
     result_root,
-    prev_evidence,       # 输入参数：初始证据路径
+    prev_evidence,       # Input: initial evidence path.
     max_fail_streak,
     global_state,
     rollback_frames=200,
 ):
     """
-    基于锚点 (Anchor-based) 的回溯/前溯逻辑。
-    维护一个 cur_anchor_key，除非断连或强制新建，否则所有帧都尝试归入该锚点。
+    Anchor-based backward/forward tracking.
+    Maintain cur_anchor_key; assign frames to it unless the track disconnects or creation is forced.
     """
     logger = get_logger(VID_NAME)
     current_path = img_path
     missed_frames = []
     
-    # === 初始化锚点 Key ===
-    # 如果外部传入的 cur_action 是有效的（已存在于 Memory），则作为初始锚点。
-    # 否则置为 None，由后续逻辑负责在第一帧检测成功时新建。
+    # === Initialize the anchor key ===
+    # Use the supplied cur_action as the initial anchor if it already exists in Memory.
+    # Otherwise use None and create an anchor after the first successful detection.
     cur_anchor_key = cur_action if (cur_action and cur_action in memory_manager.memory) else None
     
     fail_count = 0
 
-    # === 全局状态初始化与恢复 ===
-    # 1. 尝试从 global_state 获取最后确认的证据
+    # === Initialize and restore global state ===
+    # 1. Try to retrieve the last confirmed evidence from global_state.
     last_confirmed_evidence = global_state.anchor_path if global_state.is_tracking else prev_evidence
     
-    # 2. 如果 global_state 为空，尝试从 prev_evidence 初始化
+    # 2. If global_state is empty, try initializing it from prev_evidence.
     if not global_state.is_tracking:
         if prev_evidence and isinstance(prev_evidence, str) and os.path.exists(prev_evidence):
             global_state.initialize(prev_evidence)
             logger.info(f"🔄 [Rollback] Global state empty. Init from input: {os.path.basename(prev_evidence)}")
         else:
-            # 3. 尝试从磁盘恢复 (Disk Recovery)
+            # 3. Try restoring from disk (disk recovery).
             try:
-                frame_name_code = img_path.split("/")[-1].split(".")[0] # 假设文件名类似 089.jpg
+                frame_name_code = img_path.split("/")[-1].split(".")[0] # Assume a filename such as 089.jpg.
                 recovered_path = get_last_evidence(result_root, VID_NAME, frame_name_code, action)
                 if recovered_path and isinstance(recovered_path, str) and os.path.exists(recovered_path):
                     global_state.initialize(recovered_path)
@@ -350,10 +350,10 @@ def rollback_for_action(
     else:
         logger.info(f"🔄 [Rollback] Continuing with global anchor: {os.path.basename(global_state.anchor_path)}")
 
-    # === 主循环 ===
+    # === Main loop ===
     for step in range(rollback_frames):
         # ---------------------------------------------------------
-        # 1. 确定上一帧/下一帧路径
+        # 1. Determine the previous/next frame path.
         # ---------------------------------------------------------
         if direction == 'backward':
             prev_path = current_path if step == 0 else find_last_frame(current_path)
@@ -366,12 +366,12 @@ def rollback_for_action(
             logger.info("🛑 End of video sequence reached.")
             break
 
-        # 获取帧名用于日志和检测
+        # Get the frame name for logging and detection.
         frame_name = prev_path.split("/")[-1].split(".")[0]
         # logger.info(f"{symbol} step {step+1}: {frame_name} (Anchor: {cur_anchor_key})")
 
         # ---------------------------------------------------------
-        # 2. 调用 Eval (检测当前帧)
+        # 2. Call Eval to detect the current frame.
         # ---------------------------------------------------------
         result = eval_frame_for_action(
             dataset=dataset,
@@ -392,48 +392,48 @@ def rollback_for_action(
         new_action = result["action"]
 
         # ---------------------------------------------------------
-        # 3. 动作变更处理 (Action Change)
+        # 3. Handle action changes.
         # ---------------------------------------------------------
         if new_action != action:
             logger.info(f"🔀 Action changed: {action} -> {new_action}. Resetting anchor.")
             action = new_action
-            # 动作变了，旧锚点失效，必须置空以触发新建
+            # When the action changes, clear the invalid old anchor to trigger creation.
             # cur_anchor_key = None 
 
         # ---------------------------------------------------------
-        # 4. 检测成功处理 (Hit)
+        # 4. Handle successful detection (hit).
         # ---------------------------------------------------------
-        # 4. 检测成功处理
+        # 4. Handle successful detection.
         if detect_flag:
             if missed_frames: missed_frames.clear()
             
-            # 兼容单图和多图 (Batch)
+            # Support both single images and image batches.
             if not isinstance(current_frame_evidence_list, list):
                 current_frame_evidence_list = [current_frame_evidence_list]
 
-            # 遍历证据
+            # Iterate over the evidence.
             for i, evidence in enumerate(current_frame_evidence_list):
                 
-                # --- A. 决定传给 upload 的参数 ---
+                # --- A. Determine the arguments for upload ---
                 
-                # 默认情况：尝试合并到当前锚点
+                # Default: try merging into the current anchor.
                 target_preferred_key = cur_anchor_key
                 target_force_new = False
                 
-                # 特殊情况：Batch 列表中的第 2、3...个元素 (i > 0)
-                # 必须跟随第 0 个元素刚才生成的锚点，且不能强制新建
+                # Special case: the second and subsequent batch elements (i > 0)
+                # must follow the anchor created by element 0 without forcing a new event.
                 if i > 0:
-                    target_preferred_key = cur_anchor_key # 使用刚刚更新过的 anchor
+                    target_preferred_key = cur_anchor_key # Use the newly updated anchor.
                     target_force_new = False
                 else:
-                    # 对于第 0 个元素 (或者单图)：
-                    # 如果手里没有锚点 (None) 且没命中缓存，说明是全新开始，建议 MemoryManager 新建。
-                    # 但 MemoryManager 的 CASE 1 会自动处理 None，所以这里 force_new=False 即可。
-                    # 只有一种情况可能需要 force_new=True：比如外部显式重置信号（这里暂无）。
-                    # 所以只需把 cur_anchor_key (可能是 None) 传进去即可。
+                    # For element 0 (or a single image):
+                    # With no anchor (None) and no cache hit, this is a new sequence; MemoryManager should create an event.
+                    # MemoryManager CASE 1 handles None automatically, so force_new=False is sufficient here.
+                    # An explicit external reset could require force_new=True; no such signal is present here.
+                    # Simply pass cur_anchor_key, which may be None.
                     pass
                 
-                # 路径修正逻辑 (保持不变)
+                # Path correction logic (unchanged).
                 temp_path = prev_path
                 try:
                     if isinstance(evidence, str):
@@ -443,30 +443,30 @@ def rollback_for_action(
                              temp_path = prev_path.replace(prev_frame_str, cur_frame_str)
                 except: pass
 
-                # --- B. 调用 Upload (核心) ---
+                # --- B. Call Upload (core operation) ---
 
                 actual_key, stop_flag, _, status = memory_manager.upload(
                     img_name=temp_path,
                     evidence_path=evidence,
                     action=action,
-                    preferred_key=target_preferred_key, # 把我们想要的告诉它
+                    preferred_key=target_preferred_key, # Pass the desired anchor.
                     force_new=target_force_new
                 )
                 
-                # --- C. 根据 Upload 的结果更新锚点 ---
-                # 无论 status 是 MERGED, NEW_NO_ANCHOR 还是 NEW_TOLERANCE，
-                # actual_key 都是这一帧最终的归宿。
-                # 我们无脑更新锚点，确保下一帧（或循环下一次）能接上。
+                # --- C. Update the anchor from the Upload result ---
+                # Whether status is MERGED, NEW_NO_ANCHOR, or NEW_TOLERANCE,
+                # actual_key is the final destination for this frame.
+                # Always update the anchor so the next frame or iteration can continue the sequence.
                 
                 if cur_anchor_key != actual_key:
-                    # 如果发生变化，记录日志 (可选)
+                    # Optionally log anchor changes.
                     # logger.info(f"⚓ Anchor Update: {cur_anchor_key} -> {actual_key} [{status}]")
                     cur_anchor_key = actual_key
                 
                 if stop_flag:
                     pass
 
-            # 更新状态
+            # Update the state.
             if current_frame_evidence_list:
                 last_confirmed_evidence = current_frame_evidence_list[-1]
             
@@ -474,7 +474,7 @@ def rollback_for_action(
             current_path = prev_path
             continue
 
-        # 5. 检测失败处理
+        # 5. Handle detection failure.
         else:
             fail_count += 1
             missed_frames.append(prev_path)
@@ -486,8 +486,8 @@ def rollback_for_action(
                 logger.info(f"🛑 Streak failed. Stopping.")
                 break
             
-            # 注意：这里不需要把 cur_anchor_key 置为 None。
-            # 我们保留它，期望下一帧能检测到并接上 (MERGED)。
-            # 如果断太久，upload 内部逻辑会由 CASE 4 (NEW_TOLERANCE) 处理。
+            # There is no need to clear cur_anchor_key here.
+            # Retain it so the next successful detection can merge into it (MERGED).
+            # If the gap is too long, upload handles it through CASE 4 (NEW_TOLERANCE).
 
     return last_confirmed_evidence

@@ -1,3 +1,4 @@
+from paths import BASELINE_ROOT, DATA_ROOT, WORK_ROOT
 import pandas as pd
 import numpy as np
 import re
@@ -8,7 +9,7 @@ from tqdm import tqdm
 
 
 # ====================================
-# 工具函数
+# Utility functions
 # ====================================
 
 def extract_vid_and_frame_num(frame_str):
@@ -21,7 +22,7 @@ def extract_test_prefix(filename):
     pattern = re.compile(r"(test_\d+)_(\d+)\.jpg", re.IGNORECASE)
     m = pattern.match(filename)
     if m:
-        # m.group(1) 返回第一个捕获组的内容，即 'test_001'
+        # m.group(1) returns the first captured group, e.g. 'test_001'
         return m.group(1), int(m.group(2))
     else:
         return None, None
@@ -46,7 +47,7 @@ def sample_frames_by_cumsum(sub_df, ratio, score_col):
 
 
 # ====================================
-# SOTA 采样
+# SOTA sampling
 # ====================================
 
 def generate_sampled_predictions(
@@ -56,11 +57,11 @@ def generate_sampled_predictions(
     model_name="LGN-Netf",
     ratio=0.1,
 ):
-    print(f"🔄 正在处理: {model_name} ...")
+    print(f"🔄 Processing: {model_name} ...")
 
     sota_df = pd.read_csv(sota_csv_path)
     if model_name not in sota_df.columns:
-        raise ValueError(f"{model_name} 不在 CSV 中")
+        raise ValueError(f"Column {model_name} is not present in the CSV")
 
     sota_df = sota_df[["frame", "label", model_name]].copy()
     sota_df[model_name] = sota_df[model_name].fillna(0).astype(float)
@@ -79,18 +80,18 @@ def generate_sampled_predictions(
     sampled = []
     sample_stats = {}
     if model_name.lower() == "ar":
-            print("🔍 检测到 model_name='ar'。跳过抽样，只保留预测值为 1.0 的帧。")
+            print("🔍 Detected model_name='ar'. Skip sampling and retain only frames predicted as 1.0.")
             
-            # 筛选出预测值为 1 的帧
-            filtered_df = sota_df[sota_df[model_name] >= 1.0].copy() # 使用 >= 1.0 覆盖 float 精度问题
+            # Select frames with prediction value 1
+            filtered_df = sota_df[sota_df[model_name] >= 1.0].copy() # Use >= 1.0 to handle floating-point precision differences
             
             sampled.extend(filtered_df["frame"].tolist())
             
-            # 统计每个视频保留的帧数
+            # Count the retained frames for each video
             if not filtered_df.empty:
                 sample_stats = filtered_df.groupby("vid").size().to_dict()
             else:
-                # 如果没有筛选出任何帧
+                # If no frames were selected
                 sample_stats = {vid: 0 for vid in sota_df["vid"].unique()}
     else:
         for vid, sub in sota_df.groupby("vid"):
@@ -111,14 +112,14 @@ def generate_sampled_predictions(
 
 
 # ====================================
-# Memory JSON 生成
+# Memory JSON generation
 # ====================================
 
 def _get_tags_from_answer(row):
     """
-    内部辅助函数：根据 answer 文本生成规则标签 (tags)
+    Internal helper: derive rule tags from the answer text.
     """
-    # 1. 基础预处理
+    # 1. Basic preprocessing
     ans = str(row.get("answer", "")).lower()
     ans = ans.replace("carrying", "")
     
@@ -127,12 +128,12 @@ def _get_tags_from_answer(row):
 
     tags = []
 
-    # 2. 提取 “riding a ...” 后面的名词
+    # 2. Extract the noun phrase following "riding a ..."
     match = re.search(r"riding\s+a\s+((?:[a-zA-Z0-9_\-]+\s*){1,5})", ans)
     if match:
         thing = match.group(1).strip()
         
-        # 交通工具细分规则
+        # Vehicle subtype rules
         if any(x in thing for x in ['scooter', 'skateboard']):
             tags.append("skateboard")
         elif any(x in thing for x in ['unicycle', 'segway']):
@@ -143,60 +144,60 @@ def _get_tags_from_answer(row):
             tags.append("motorcycle")
         elif any(x in thing for x in ['cart', 'trolley']):
             tags.append("cart")
-            ans = ans.replace("cart", "") # 特殊处理
+            ans = ans.replace("cart", "") # Special handling
         elif any(x in thing for x in ['tricycle']):
             tags.append("car")
         # else:
-            # print("🔍 未分类对象:", thing) # 调试用
+            # print("🔍 Unclassified object:", thing) # For debugging
 
-    # 🎯 1. 交通工具类 (全局匹配补充)
-    # (a) 滑板/滑板车
+    # 🎯 1. Vehicle classes (additional matches over the full answer)
+    # (a) Skateboard/scooter
     if re.search(r"riding\s+(a\s+)?scooter", ans) or "scooter" in ans or "skateboard" in ans:
         tags.append("skateboard")
     
-    # (b) 摩托车
+    # (b) Motorcycle
     if "motorcycle" in ans:
         tags.append("motorcycle")
     
-    # (c) 平衡车
+    # (c) Self-balancing vehicle
     if "segway" in ans:
         tags.append("segway")
     
-    # (d) 购物车/推车
+    # (d) Shopping cart/trolley
     if "cart" in ans:
         tags.append("cart")
         ans = ans.replace("cart", "")
 
-    # (e) 汽车类 (包含三轮车)
+    # (e) Car classes (including tricycles)
     if any(x in ans for x in ["car", "vehicle", "truck", "bus", "van", 'tricycle']):
         tags.append("car")
 
-    # 🎯 2. 动作类
-    # 奔跑类
+    # 🎯 2. Action classes
+    # Running-related actions
     if any(x in ans for x in ["running", "jogging", "hurry"]):
         tags.append("posture")
     
-    # 姿态类 (躺、弯腰、蹲)
+    # Posture-related actions (lying, bending, squatting)
     if any(x in ans for x in ["lying", "bending", "squatting"]):
         tags.append("posture")
     
-    # 暴力/互动类
+    # Violent or interactive actions
     if any(x in ans for x in ["fighting", "kicking", "pushing", "punching", "hitting", "attacking"]):
         tags.append("posture")
     
-    # 攀爬
+    # Climbing
     if "climbing" in ans:
         tags.append("posture")
     
-    # 跳跃
+    # Jumping
     if any(x in ans for x in ["jumping", "leaping", "hopping"]):
         tags.append("posture")
     
-    # 摔倒
+    # Falling
     if any(x in ans for x in ["falling", "fall"]):
         tags.append("posture")
 
-    # 🎯 3. 兜底策略
+    # 🎯 3. Fallback strategy
     if not tags:
         tags.append("unknown")
         
@@ -207,10 +208,12 @@ def generate_benchmark_memory_json(
     input_csv_path,
     benchmark_name="LGN-Netf",
     version="1",
-    frame_root_dir="/data1/yhc/dataset/shanghaitech/testing/frames",
+    frame_root_dir=None,
     dataset="shanghaitech"
 ):
-    output_root_dir=f"/data0/data/yhc/new_folder/selfmodify/benchmark_memory/{dataset}"
+    if frame_root_dir is None:
+        frame_root_dir = os.path.join(DATA_ROOT, dataset, "testing", "frames")
+    output_root_dir=f"{WORK_ROOT}/benchmark_memory/{dataset}"
     
     df = pd.read_csv(input_csv_path)
     df = df[df["sample_label"] == 1].copy()
@@ -242,11 +245,11 @@ def generate_benchmark_memory_json(
 
 
 # ====================================
-# 直接运行模式（无 CLI 参数时执行）
+# Direct-run mode (used when no CLI arguments are supplied)
 # ====================================
 
 def run_direct():
-    print("⚡ 运行 Direct 模式（无命令参数）")
+    print("⚡ Running Direct mode (no command-line arguments)")
 
     model_name = "AR"
     version = "1"
@@ -254,15 +257,16 @@ def run_direct():
 
     df_final, stats = generate_sampled_predictions(
         dataset=dataset,
-        sota_csv_path=f"/data0/data/yhc/SOTAs/{dataset}/{dataset}_merged_sota.csv",
-        caption_path=f"/data0/data/yhc/SOTAs/{dataset}/{dataset}_caption.csv",
+        sota_csv_path=f"{BASELINE_ROOT}/{dataset}/{dataset}_merged_sota.csv",
+        caption_path=f"{BASELINE_ROOT}/{dataset}/{dataset}_caption.csv",
         model_name=model_name,
         ratio=0.1,
     )
 
-    out_csv = f"/data0/data/yhc/new_folder/selfmodify/sota_sampled/{model_name}_{dataset}.csv"
+    out_csv = f"{WORK_ROOT}/sota_sampled/{model_name}_{dataset}.csv"
+    os.makedirs(os.path.dirname(out_csv), exist_ok=True)
     df_final.to_csv(out_csv, index=False)
-    print(f"📄 Direct 模式 CSV 输出：{out_csv}")
+    print(f"📄 Direct-mode CSV output: {out_csv}")
 
     generate_benchmark_memory_json(
         input_csv_path=out_csv,
@@ -273,7 +277,7 @@ def run_direct():
     )
 
 # ====================================
-# CLI 入口
+# CLI entry point
 # ====================================
 
 def main_cli():
@@ -290,30 +294,31 @@ def main_cli():
 
     df_final, stats = generate_sampled_predictions(
         dataset=args.dataset,
-        sota_csv_path=f"/data0/data/yhc/SOTAs/{args.dataset}/{args.dataset}_merged_sota.csv",
-        caption_path=f"/data0/data/yhc/SOTAs/{args.dataset}/{args.dataset}_caption.csv",
+        sota_csv_path=f"{BASELINE_ROOT}/{args.dataset}/{args.dataset}_merged_sota.csv",
+        caption_path=f"{BASELINE_ROOT}/{args.dataset}/{args.dataset}_caption.csv",
         model_name=args.model,
         ratio=args.ratio,
     )
     print(stats)
 
-    out_csv = f"/data0/data/yhc/new_folder/selfmodify/sota_sampled/{args.model}_{args.dataset}.csv"
+    out_csv = f"{WORK_ROOT}/sota_sampled/{args.model}_{args.dataset}.csv"
+    os.makedirs(os.path.dirname(out_csv), exist_ok=True)
     df_final.to_csv(out_csv, index=False)
     generate_benchmark_memory_json(
         input_csv_path=out_csv,
         benchmark_name=args.model,
         version=args.mem_version,
-        frame_root_dir='data1/yhc/dataset/Ped2/testing/frames',
+        frame_root_dir=f'{DATA_ROOT}/{args.dataset}/testing/frames',
         dataset=args.dataset
     )
 
 
 # ====================================
-# 程序入口
+# Program entry point
 # ====================================
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
-        main_cli()         # 👉 有参数 → CLI
+        main_cli()         # 👉 Arguments supplied → CLI
     else:
-        run_direct()       # 👉 无参数 → 直接运行
+        run_direct()       # 👉 No arguments → direct run

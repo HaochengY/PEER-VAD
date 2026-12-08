@@ -1,35 +1,10 @@
-import json
-import os
-import time
-import torch
-import pandas as pd
-import numpy as np
-import traceback
-from datetime import datetime
-from transformers import Qwen2VLProcessor, Qwen2VLForConditionalGeneration, AutoTokenizer
-
-# === 引入我们重构的模块 ===
-# 假设这些类定义在 core_modules.py 或对应文件中
-from model.anomaly_detector import AnomalyDetector
-from model.memory_manager import MemoryManager
-from model.track_state import TrackState
-
-from model.logic_flow import rollback_for_action, normalize_action 
-from logger import setup_logger
-
-
-from utils import evaluate_vad_results, process_unknown
-from emr import EMR
-# 假设 evaluate_video 还在 utils 或原始文件中
-from utils import evaluate_video 
-from ultralytics import YOLO
-# ==== 全局配置 ====
-
+from paths import DATA_ROOT, QWEN_MODEL, WORK_ROOT, YOLO_WEIGHTS
 import argparse
+import os
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="AnomalyRuler Video Processing Pipeline"
+        description="PEER-VAD video processing pipeline"
     )
 
     parser.add_argument("--benchmark", type=str, default="ar",
@@ -47,28 +22,76 @@ def parse_args():
 
 
     parser.add_argument("--base_dir", type=str, 
-                        default="/data1/yhc/dataset",
+                        default=f"{DATA_ROOT}",
                         help="Base dataset directory")
 
     parser.add_argument("--model_path", type=str,
-                        default="/data0/data/yhc/paper_fuxian/AnomalyRuler/get_data/Qwen2-VL-7B",
+                        default=f"{QWEN_MODEL}",
                         help="Qwen2-VL model path")
 
     parser.add_argument("--yolo_path", type=str,
-                        default="/data0/data/yhc/new_folder/multi_modal_generator/RAFT/yolov10l.pt",
+                        default=f"{YOLO_WEIGHTS}",
                         help="YOLO model path")
 
     parser.add_argument("--speed_dict", type=str,
-                        default="/data0/data/yhc/new_folder/selfmodify/final_merged_speed_analysis_smoothed.json",
+                        default=None,
                         help="Speed dictionary JSON path")
 
-    parser.add_argument("--mem_version", type=str,
+    parser.add_argument("--mem_version", type=str, default="1",
                         help="Version of memory")
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    args.base_dir = os.path.abspath(os.path.expanduser(args.base_dir))
+    if args.speed_dict is None:
+        filename = (
+            "test_speed_error_Pred2.json" if args.dataset.lower() == "ped2"
+            else "final_merged_speed_analysis_smoothed.json"
+        )
+        args.speed_dict = os.path.join(WORK_ROOT, filename)
+    return args
+
+
+# Parse command-line options before loading optional model dependencies.
+# This also makes --help available without downloading or importing the models.
+if __name__ == "__main__":
+    args = parse_args()
+    # Apply the CLI root before helper modules bind their shared path constants.
+    import paths as _runtime_paths
+    _runtime_paths.DATA_ROOT = args.base_dir
+    DATA_ROOT = args.base_dir
+    os.environ["PEER_VAD_DATA_ROOT"] = args.base_dir
+
+import json
+import os
+import time
+import torch
+import pandas as pd
+import numpy as np
+import traceback
+from datetime import datetime
+from transformers import Qwen2VLProcessor, Qwen2VLForConditionalGeneration, AutoTokenizer
+
+# === Import the refactored processing modules ===
+# The core classes are implemented in the modules imported below.
+from model.anomaly_detector import AnomalyDetector
+from model.memory_manager import MemoryManager
+from model.track_state import TrackState
+
+from model.logic_flow import rollback_for_action, normalize_action
+from logger import setup_logger
+
+
+from utils import evaluate_vad_results, process_unknown
+from emr import EMR
+# Import the video evaluation helper from utils.
+from utils import evaluate_video
+from ultralytics import YOLO
+# ==== Global configuration ====
+
+
 
 
 def load_models():
-    """全局只加载一次大模型"""
+    """Load the large models once for the entire run."""
     print("⏳ Loading Qwen2-VL Model...")
     processor = Qwen2VLProcessor.from_pretrained(CONFIG["model_path"], trust_remote_code=True, use_fast=False)
     model = Qwen2VLForConditionalGeneration.from_pretrained(
@@ -80,39 +103,12 @@ def load_models():
     tokenizer = getattr(processor, "tokenizer", None) or AutoTokenizer.from_pretrained(CONFIG["model_path"], trust_remote_code=True)
     print("✅ Qwen2-VL Model Loaded.")
     print("⏳ Loading YOLO Model...")
-    yolo_model = YOLO(CONFIG["yolo_path"]) # 加载一次
+    yolo_model = YOLO(CONFIG["yolo_path"]) # Load once
     yolo_model.to("cuda")
     print("✅ YOLO Loaded.")
     return model, processor, tokenizer, yolo_model
 
 if __name__ == "__main__":
-    # args = parse_args()
-    class FakeArgs:
-        def __init__(self):
-            # --- 数据集和版本配置 ---
-            self.benchmark = "AR"
-            self.dataset = "Ped2"
-            self.version = "v3"
-            
-            # --- 清理和调试配置 ---
-            self.clean_mode = "emr_new_2"
-            self.debug_emr = False  # action="store_true" 默认是 False
-
-            # --- 路径配置 ---
-            self.base_dir = "/data1/yhc/dataset"
-            self.model_path = "/data0/data/yhc/paper_fuxian/AnomalyRuler/get_data/Qwen2-VL-7B"
-            self.yolo_path = "/data0/data/yhc/new_folder/multi_modal_generator/RAFT/yolov10l.pt"
-            if self.dataset == 'shanghaitech':
-                self.speed_dict = "/data0/data/yhc/new_folder/selfmodify/final_merged_speed_analysis_smoothed.json"
-            elif self.dataset == 'Ped2':
-                self.speed_dict = "/data0/data/yhc/new_folder/selfmodify/test_speed_error_Pred2.json"
-            # --- 内存版本 (无默认值) ---
-            self.mem_version = '1' # 默认为 None，因为原代码没有 default=...
-
-    # 实例化虚假的参数对象
-    args = FakeArgs()
-
-
     CONFIG = {
         "benchmark": args.benchmark,
         "version_suffix": args.version,
@@ -122,7 +118,7 @@ if __name__ == "__main__":
         "base_data_dir": f"{args.base_dir}/{args.dataset}",
         "speed_dict_path": args.speed_dict,
         "result_root": f"{args.base_dir}/{args.dataset}/selfmodify/result",
-        "df_dict_root": f"/data0/data/yhc/new_folder/selfmodify/df_dict/df_dict_{args.dataset}",
+        "df_dict_root": f"{WORK_ROOT}/df_dict/df_dict_{args.dataset}",
     }
     print(CONFIG)
     debug_emr = args.debug_emr
@@ -133,18 +129,18 @@ if __name__ == "__main__":
         resume = False
         mmg = True
 
-    # 1. 基础设置
+    # 1. Basic settings
     benchmark = CONFIG["benchmark"]
     VERSION = f'{benchmark}_{CONFIG["version_suffix"]}'
     MEM_VERSION = args.mem_version
-    # 2. 加载模型 (Loop 外)
+    # 2. Load models outside the loop
     if not debug_emr:
         model, processor, tokenizer, yolo_model = load_models()
     else:
         model = processor =  tokenizer =  yolo_model = None
 
     
-    # 3. 准备 Metrics CSV
+    # 3. Prepare the metrics CSV
     metrics_path = f"{CONFIG['result_root']}/auc_result/{benchmark}/overall_metrics_{VERSION}.csv"
     os.makedirs(os.path.dirname(metrics_path), exist_ok=True)
     
@@ -153,42 +149,43 @@ if __name__ == "__main__":
     else:
         vid_df = pd.DataFrame(columns=["vid_name", f"auc_base({benchmark})", "auc_OurModel(original)", "auc_OurModel(Processed)", "Improved", "Generated_time"])
 
-    # 4. 读取视频列表
-    vid_list = np.load(f"{args.dataset}_vidlist.npy", allow_pickle=True).tolist()
+    # 4. Load the video list
+    vid_list_path = os.path.join(os.path.dirname(__file__), f"{args.dataset}_vidlist.npy")
+    vid_list = np.load(vid_list_path, allow_pickle=False).tolist()
     
     
     # ==========================================
-    # 🎬 视频处理主循环
+    # 🎬 Main video-processing loop
     # ==========================================
     for VID_NAME in vid_list:
-        # 调试过滤器
+        # Debug filter
         if VID_NAME not in ["01_0141"]: 
             # continue
             pass
-        # 跳过已处理
+        # Skip videos that have already been processed
         if VID_NAME in vid_df['vid_name'].tolist():
             print(f"⏭️ {VID_NAME} existed, skipping.")
             continue 
 
         try:
-            # --- A. 环境初始化 ---
+            # --- A. Initialize the processing environment ---
             logger, log_file = setup_logger(VID_NAME, args.dataset, VERSION, benchmark)
             logger.info(f"🚀 Start processing video {VID_NAME}")
             start_time = time.time()
 
-            # 路径定义
+            # Define paths
             CROP_DIR = f"{CONFIG['base_data_dir']}/selfmodify/crop/{args.dataset}/{VID_NAME}"
             INPUT_FOLDER = f"{CONFIG['base_data_dir']}/testing/frames/{VID_NAME}"
-            BENCHMARK_MEM_PATH = f"/data0/data/yhc/new_folder/selfmodify/benchmark_memory/{args.dataset}/{benchmark}_mem_{MEM_VERSION}/{benchmark}_res_{VID_NAME}.json"
+            BENCHMARK_MEM_PATH = f"{WORK_ROOT}/benchmark_memory/{args.dataset}/{benchmark}_mem_{MEM_VERSION}/{benchmark}_res_{VID_NAME}.json"
             logger.info(f"Using Memory:{BENCHMARK_MEM_PATH}")
-            # 统计字典
+            # Invocation and timing statistics
             STATS = {
                 "INVOKE_DINO": 0, "DINO_TIME": 0.0,
                 "INVOKE_LLM": 0, "LLM_TIME": 0.0
             }
 
-            # --- B. 实例化三大核心对象 ---
-            # 1. Detector (负责看)
+            # --- B. Create the core processing objects ---
+            # 1. Detector (visual analysis)
             detector = AnomalyDetector(
                 vid_name=VID_NAME,
                 model=model,
@@ -200,7 +197,7 @@ if __name__ == "__main__":
             )
             
             
-            # 3. Memory Manager (负责记)
+            # 3. Memory manager (event storage)
             memory_manager = MemoryManager(
                 vid_name=VID_NAME,
                 benchmark=benchmark,
@@ -209,34 +206,33 @@ if __name__ == "__main__":
                 resume=resume
             )
 
-            # --- C. 加载 Benchmark Anchors (作为输入的线索) ---
-            # 注意：MemoryManager 管理的是输出的 memory，这里读的是输入的 anchors
+            # --- C. Load benchmark anchors as input evidence ---
+            # MemoryManager owns output memory; this file contains the input anchors.
             anchor_memory = json.load(open(BENCHMARK_MEM_PATH))
-            process_unknown(anchor_memory, method='all') # 预处理 unknown 标签
+            process_unknown(anchor_memory, method='all') # Preprocess unknown labels
 
-            # --- D. MMG 流程 (Multi-modal Memory Generation) ---
-            # 检查是否已存在结果 (断点续传逻辑)
-            if os.path.exists(memory_manager.memory_path) and False: # 强制重跑设为 False
+            # --- D. MMG stage (Multi-modal Memory Generation) ---
+            # Check for existing results when resuming
+            if os.path.exists(memory_manager.memory_path) and False: # Set to False to force a new run
                 logger.info("✅ MMG result exists, skipping generation.")
             elif mmg:
                 logger.info("⚡ Starting MMG Rollback Process...")
                 
-                # 遍历 Anchor 帧
+                # Iterate over anchor frames
                 video_track_states = {}
                 sorted_anchors = sorted(anchor_memory.keys())
                 for img_name in sorted_anchors:
-                    # img_path = os.path.join(INPUT_FOLDER, img_name)
-                    img_path = f"/{img_name}"
+                    img_path = os.path.join(INPUT_FOLDER, img_name)
                     anchor_data = anchor_memory[img_name]
                     actions = anchor_data['action']
                     
-                    prev_evidence = None # 证据链起点
+                    prev_evidence = None # Start of the evidence chain
                     
                     for raw_action in actions:
-                        # 1. 归一化动作名称
+                        # 1. Normalize the action name
                         action_type = normalize_action(raw_action)
                         if action_type not in video_track_states:
-                            # 针对每个新动作类别，创建一个新的状态追踪器
+                            # Create a state tracker for each new action category.
                             video_track_states[action_type] = TrackState(action = action_type, max_queues=20, memory_manager=memory_manager)
                         current_action_state = video_track_states[action_type]
                         existing_keys = [k for k in memory_manager.memory.keys() if k.startswith(action_type)]
@@ -244,14 +240,14 @@ if __name__ == "__main__":
 
                         logger.info(f"🎬 Processing Anchor: {img_name} -> {action_type} (Key: {cur_action_key})")
 
-                        # 4. 执行双向回溯
-                        # 这里的 memory_manager 会在内部自动处理 save, merge, clean
+                        # 4. Run bidirectional temporal propagation
+                        # The memory manager handles saving, merging, and cleaning internally.
                         
                         # Backward
                         prev_evidence = rollback_for_action(
                             dataset=args.dataset,
                             detector=detector,
-                            memory_manager=memory_manager, # 传入 Manager
+                            memory_manager=memory_manager, # Pass the memory manager
                             direction='backward',
                             action=action_type,
                             cur_action=cur_action_key,
@@ -267,64 +263,64 @@ if __name__ == "__main__":
                         )
 
                         # Forward
-                        # 重置状态
+                        # Reset state
                         rollback_for_action(
                             dataset=args.dataset,
                             detector=detector,
                             memory_manager=memory_manager,
                             direction='forward',
                             action=action_type,
-                            cur_action=cur_action_key, # 注意：Backward 可能发生了合并，key 可能变了，这里简化处理
+                            cur_action=cur_action_key, # Backward propagation may merge events and change the key; this uses the simplified handling.
                             appearance='cache',
                             img_path=img_path,
                             VID_NAME=VID_NAME,
                             CROP_DIR=CROP_DIR,
                             STATS=STATS,
                             result_root=f"{CONFIG['result_root']}/{benchmark}",
-                            prev_evidence=prev_evidence, # 延续证据
+                            prev_evidence=prev_evidence, # Continue the evidence chain
                             global_state=current_action_state,
                             max_fail_streak=3
                         )
 
-            # --- E. EMR 流程 (Evolutionary Memory Refinement) ---
+            # --- E. EMR stage (Evolutionary Memory Refinement) ---
             if True:
                 logger.info("🧹 Starting EMR Cleaning...")
-                # EMR 函数现在只需要路径，逻辑保持独立
+                # EMR receives paths so that its refinement logic remains independent.
                 EMR(result_root=f"{CONFIG['result_root']}/{benchmark}",
                     vid_name=VID_NAME, 
                     version=VERSION, 
-                    mem_path=memory_manager.memory_path, # 直接从 manager 拿路径
+                    mem_path=memory_manager.memory_path, # Use the path supplied by the memory manager
                     threshold=0.5, 
                     folder=memory_manager.save_dir
                 )
 
-            # --- F. 评估与记录 ---
+            # --- F. Evaluate and record results ---
             duration = time.time() - start_time
             logger.info(f"🏁 Processing Finished. Duration: {duration:.2f}s")
 
-            # 计算 AUC
+            # Compute AUC
             auc_base, auc_model, auc_final = evaluate_video(
-                config=CONFIG,                  # 传入整个配置字典
+                config=CONFIG,                  # Pass the complete configuration dictionary
                 vid_name=VID_NAME,
                 duration=duration,
                 STATS=STATS,
-                version=CONFIG["version_suffix"], # 取 v6
-                mode=CONFIG["clean_mode"]         # 取 emr
+                version=CONFIG["version_suffix"], # Use the version suffix
+                mode=CONFIG["clean_mode"]         # Use the refinement mode
             )
 
             # _, _ , auc_new_final = evaluate_video(
-            #     config=CONFIG,                  # 传入整个配置字典
+            #     config=CONFIG,                  # Pass the complete configuration dictionary
             #     vid_name=VID_NAME,
             #     duration=duration,
             #     STATS=STATS,
-            #     version=CONFIG["version_suffix"], # 取 v6
-            #     mode='emr_new_2'        # 取 emr
+            #     version=CONFIG["version_suffix"], # Use the version suffix
+            #     mode='emr_new_2'        # Use the refinement mode
             # )
                         
-            # 计算提升率
+            # Compute the relative improvement
             imp_val = (auc_final - auc_base) / auc_base if auc_base > 1e-6 else 0.0
             
-            # 写入 CSV
+            # Write to CSV
             new_row = {
                 "vid_name": VID_NAME,
                 f"auc_base({benchmark})": auc_base,
@@ -334,7 +330,7 @@ if __name__ == "__main__":
                 "Generated_time": datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             }
             
-            # 更新 DataFrame (线程不安全，但这只是简单脚本)
+            # Update the DataFrame; this simple script does not provide thread safety.
             vid_df = pd.concat([vid_df, pd.DataFrame([new_row])], ignore_index=True)
             vid_df.sort_values(by="vid_name", inplace=True)
             vid_df.to_csv(metrics_path, index=False)
@@ -346,9 +342,9 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"❌ Error processing {VID_NAME}:")
             traceback.print_exc()
-            # 可选：发送报警邮件
-            time.sleep(30) # 冷却一下
+            # Optional: send an alert email
+            time.sleep(30) # Pause before continuing
 
-    # --- G. 全局评估 ---
+    # --- G. Global evaluation ---
     print("\n🌐 Calculating Global Metrics...")
     final_df, auc_df = evaluate_vad_results(args.dataset, benchmark, VERSION)

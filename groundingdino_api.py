@@ -1,44 +1,60 @@
+from paths import DATA_ROOT, DINO_PYTHON, DINO_ROOT
 from logger import get_logger
 import os
 import shutil
 import time
 import json
+import subprocess
+
+
+def build_grounding_command(img_path, query, save_name, output_dir):
+    """Keep paths and prompts as separate arguments, including spaces and braces."""
+    return [
+        DINO_PYTHON,
+        os.path.join(DINO_ROOT, "demo", "inference_on_a_image.py"),
+        "-c", os.path.join(DINO_ROOT, "groundingdino", "config", "GroundingDINO_SwinT_OGC.py"),
+        "-p", os.path.join(DINO_ROOT, "weights", "groundingdino_swint_ogc.pth"),
+        "-i", img_path, "-o", output_dir, "-t", query, "-n", save_name,
+    ]
+
+
+def invoke_grounding(img_path, query, save_name, output_dir):
+    """Run the configured crop adapter; failed inference is not a negative result."""
+    environment = os.environ.copy()
+    existing_path = environment.get("PYTHONPATH", "")
+    environment["PYTHONPATH"] = os.pathsep.join(p for p in [existing_path, DINO_ROOT] if p)
+    environment["MPLBACKEND"] = "Agg"
+    environment.setdefault("CUDA_VISIBLE_DEVICES", "0,1,2")
+    subprocess.run(
+        build_grounding_command(img_path, query, save_name, output_dir),
+        env=environment,
+        check=True,
+    )
 
 def run_grounding(img_path, VID_NAME, CROP_DIR, STATS, frame_name, qs="Person", appearance="anomaly"):
     # clear_crop_dir()
     logger = get_logger(VID_NAME)
 
-    # 1. 【修改】提前定义缓存目录，确保后续逻辑可用
+    # 1. Define the cache directory before it is used below.
     tmp_frame_evidence_dir = os.path.join(CROP_DIR, 'cache')
     os.makedirs(tmp_frame_evidence_dir, exist_ok=True)
 
-    # 2. 【新增】定义负样本缓存文件路径
+    # 2. Define the negative-detection cache file path.
     no_detection_json_path = os.path.join(CROP_DIR, 'no_detections.json')
 
-    # 3. 【新增】检查负样本缓存：如果之前已经跑过且没结果，直接跳过
+    # 3. Skip a frame if a previous attempt cached an empty detection.
     if os.path.exists(no_detection_json_path):
         try:
             with open(no_detection_json_path, 'r') as f:
                 no_det_data = json.load(f)
-            # 检查当前 qs (action) 下是否包含当前帧
+            # Check whether this frame is cached for the current query/action.
             if qs in no_det_data and frame_name in no_det_data[qs]:
                 logger.info(f"⏭️ [Cache Hit] Skipping {qs} for {frame_name}: Previously detected as empty.")
                 return
         except Exception as e:
             logger.warning(f"Failed to read no_detection_cache: {e}")
 
-    GROUNDING_CMD_TEMPLATE = (
-        "export PYTHONPATH=$PYTHONPATH:/data0/data/yhc/paper_fuxian/GroundingDINO && "
-        "MPLBACKEND=Agg CUDA_VISIBLE_DEVICES=0,1,2 "
-        "/data0/data/yhc/miniconda3/envs/dino_cuda11/bin/python "
-        "/data0/data/yhc/paper_fuxian/GroundingDINO/demo/inference_on_a_image.py "
-        "-c /data0/data/yhc/paper_fuxian/GroundingDINO/groundingdino/config/GroundingDINO_SwinT_OGC.py "
-        "-p /data0/data/yhc/paper_fuxian/GroundingDINO/weights/groundingdino_swint_ogc.pth "
-        "-i '{img_path}' "
-        "-o '/data1/yhc/dataset/shanghaitech/selfmodify' "
-        "-t '{qs}' "
-        "-n '{save_name}' "
-    )
+    # Grounding paths and arguments are handled by invoke_grounding.
     frame_evidence_dir = os.path.join(CROP_DIR, appearance)
     os.makedirs(frame_evidence_dir, exist_ok=True)
     
@@ -46,12 +62,12 @@ def run_grounding(img_path, VID_NAME, CROP_DIR, STATS, frame_name, qs="Person", 
     logger.debug(f"No cache from track folder: {frame_evidence_dir}")
     
     crop_name = qs.lower()
-    # tmp_frame_evidence_dir 已经在上面定义过了
+    # The temporary evidence directory has already been defined above.
     
     logger.debug(f"Trying to find all cache from track folder: {tmp_frame_evidence_dir}")
     cached_img = []
     
-    # 检查是否有正样本缓存（即之前跑出结果的图片）
+    # Check for positive cached detections from previous attempts.
     for file in os.listdir(tmp_frame_evidence_dir):
         if file.startswith(frame_name) and f'dino_{crop_name}' in file:
             cached_img.append(file)
@@ -62,45 +78,49 @@ def run_grounding(img_path, VID_NAME, CROP_DIR, STATS, frame_name, qs="Person", 
 
     logger.info(f"No cached crop from {tmp_frame_evidence_dir}.")
     
-    # 运行模型
+    # Run the model
     logger.info(f"Running with question:{qs}")
-    cmd = GROUNDING_CMD_TEMPLATE.format(img_path=img_path, qs=qs, save_name=os.path.join(tmp_frame_evidence_dir, f"{frame_name}"))
     dino_start_time = time.time()
-    os.system(cmd)
     STATS["INVOKE_DINO"] += 1
-    STATS["DINO_TIME"] += (time.time() - dino_start_time)
+    try:
+        invoke_grounding(
+            img_path, qs, os.path.join(tmp_frame_evidence_dir, str(frame_name)),
+            f"{DATA_ROOT}/shanghaitech/selfmodify",
+        )
+    finally:
+        STATS["DINO_TIME"] += time.time() - dino_start_time
 
-    # 再次检查生成结果
-    cached_img = [] # 重置列表
+    # Check the generated results again
+    cached_img = [] # Reset the list
     for file in os.listdir(tmp_frame_evidence_dir):
-        # 注意：这里逻辑稍微调整了一下，确保重新扫描目录
-        if file.startswith(frame_name) and f'dino' in file: # 稍微放宽一点检查，或者保持原样 f'dino_{qs}'
-             # 简单的 check 是否生成了含有 dino 关键字且属于该帧的文件
-             if qs.lower() in file.lower(): # 确保是对应类别的图
+        # Rescan the directory after inference.
+        if file.startswith(frame_name) and f'dino' in file: # Use a broader match here, or retain the stricter f'dino_{qs}' match.
+             # Check for a generated DINO file belonging to the current frame.
+             if qs.lower() in file.lower(): # Require the requested category in the file name.
                 cached_img.append(file)
 
     if len(cached_img) > 0:
         logger.info(f"Generate {len(cached_img)} crop: {tmp_frame_evidence_dir}.")
     else:
-        logger.info(f"groungdingDINO没找到{qs}")
+        logger.info(f"GroundingDINO found no detections for {qs}.")
         
-        # 4. 【新增】如果没有生成任何文件，记录到 JSON 中
+        # 4. Record an empty detection in JSON if no files were generated.
         try:
             current_data = {}
-            # 重新读取以防止覆盖其他进程的写入（简单的并发安全）
+            # Reload before writing to reduce accidental overwrites; this is not an atomic concurrency guarantee.
             if os.path.exists(no_detection_json_path):
                 with open(no_detection_json_path, 'r') as f:
                     current_data = json.load(f)
             
-            # 初始化该 key
+            # Initialize this key
             if qs not in current_data:
                 current_data[qs] = []
             
-            # 如果该帧不在列表中，则添加
+            # Add the frame if it is not already present.
             if frame_name not in current_data[qs]:
                 current_data[qs].append(frame_name)
                 
-                # 写入文件
+                # Write the file
                 with open(no_detection_json_path, 'w') as f:
                     json.dump(current_data, f, indent=4)
                 logger.debug(f"📝 Recorded empty detection for {qs} in frame {frame_name}")

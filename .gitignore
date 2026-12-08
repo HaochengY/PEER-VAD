@@ -8,4 +8,9 @@ __pycache__/
 *.so
 auc_result/
 result/
+outputs/
+.env
+.env.*
+!.env.example
+*.log
 
